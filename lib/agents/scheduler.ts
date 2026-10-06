@@ -1,8 +1,20 @@
+import type Zernio from "@zernio/node";
+import {
+  ZernioApiError,
+  type AnalyticsSinglePostResponse,
+  type GetAnalyticsResponse,
+  type PostAnalytics,
+} from "@zernio/node";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logCostEvent } from "@/lib/agents/cost-tracking";
+import { getZernioClient } from "@/lib/zernio/client";
 import type { BrandConfig, Post } from "@/lib/supabase/types";
 
 const ZERNIO_BASE_URL = "https://zernio.com/api/v1";
+
+/** Must match the staleness window in app/api/cron/advance-runs/route.ts. */
+const ANALYTICS_STALE_MS = 24 * 60 * 60 * 1000;
+const ANALYTICS_RETRY_BACKOFF_MS = 15 * 60 * 1000;
 
 type PublishPostContext = {
   companyId?: string;
@@ -29,15 +41,6 @@ type ZernioCreatePostResponse = {
 type ZernioMediaItem = {
   type: "image" | "video";
   url: string;
-};
-
-type ZernioAnalyticsResponse = {
-  impressions?: number;
-  reach?: number;
-  engagement?: number;
-  engagement_rate?: number;
-  clicks?: number;
-  data?: ZernioAnalyticsResponse;
 };
 
 type ZernioConnectResponse = {
@@ -324,35 +327,169 @@ export async function publishPost(
   }
 }
 
-export async function getPostAnalytics(postId: string): Promise<void> {
-  const supabase = createAdminClient();
+type PostAnalyticsUpdate = {
+  impressions?: number | null;
+  reach?: number | null;
+  engagement?: number | null;
+  clicks?: number | null;
+  analytics_pulled_at: string;
+};
 
-  const { data: post } = await supabase
-    .from("posts")
-    .select("zernio_post_id, company_id")
-    .eq("id", postId)
-    .single();
+let analyticsClient: Zernio | null = null;
 
-  if (!post?.zernio_post_id) {
-    return;
+function getAnalyticsClient(): Zernio {
+  // Each Zernio instance registers interceptors on the SDK's shared fetch
+  // client, so reuse one per process instead of constructing per call.
+  analyticsClient ??= getZernioClient();
+  return analyticsClient;
+}
+
+/**
+ * Stamps analytics_pulled_at so the post re-enters the cron's stale window
+ * after the backoff instead of on the next minute tick.
+ */
+function analyticsRetryStamp(): string {
+  return new Date(
+    Date.now() - ANALYTICS_STALE_MS + ANALYTICS_RETRY_BACKOFF_MS
+  ).toISOString();
+}
+
+function hasAnyMetric(metrics: PostAnalytics): boolean {
+  return [
+    metrics.impressions,
+    metrics.reach,
+    metrics.clicks,
+    metrics.engagementRate,
+  ].some((value) => typeof value === "number");
+}
+
+function readSinglePostAnalytics(data: GetAnalyticsResponse | undefined): {
+  syncStatus?: AnalyticsSinglePostResponse["syncStatus"];
+  metrics?: PostAnalytics;
+} {
+  if (!data || "posts" in data || "overview" in data) {
+    return {};
   }
 
-  try {
-    const response = await zernioRequest<ZernioAnalyticsResponse>(
-      `/posts/${post.zernio_post_id}/analytics`
-    );
-    const analytics = response.data ?? response;
+  const single = data as AnalyticsSinglePostResponse;
+  const metrics =
+    single.analytics ??
+    single.platformAnalytics?.find((entry) => entry.analytics)?.analytics ??
+    undefined;
 
-    await supabase
+  return {
+    syncStatus: single.syncStatus,
+    metrics: metrics && hasAnyMetric(metrics) ? metrics : undefined,
+  };
+}
+
+function isTransientAnalyticsError(err: unknown): boolean {
+  if (err instanceof ZernioApiError) {
+    return (
+      err.statusCode === 408 ||
+      err.statusCode === 429 ||
+      err.statusCode >= 500
+    );
+  }
+  // Network failures and other non-API errors.
+  return true;
+}
+
+async function pullAnalyticsUpdate(
+  postId: string,
+  zernioPostId: string
+): Promise<PostAnalyticsUpdate> {
+  const nowIso = new Date().toISOString();
+
+  try {
+    const { data, error, response } =
+      await getAnalyticsClient().analytics.getAnalytics({
+        query: { postId: zernioPostId },
+        cache: "no-store",
+      });
+
+    if (error) {
+      console.warn(
+        `[analytics] Zernio returned an error for post ${postId} (${zernioPostId}); retrying in 24h:`,
+        error
+      );
+      return { analytics_pulled_at: nowIso };
+    }
+
+    const { syncStatus, metrics } = readSinglePostAnalytics(data);
+
+    if (syncStatus === "unavailable") {
+      console.info(
+        `[analytics] Analytics unavailable for post ${postId} (${zernioPostId}); retrying in 24h`
+      );
+      return { analytics_pulled_at: nowIso };
+    }
+
+    if (response.status === 202 || syncStatus === "pending") {
+      console.info(
+        `[analytics] Sync pending for post ${postId}; retrying in ${ANALYTICS_RETRY_BACKOFF_MS / 60000}m`
+      );
+      return { analytics_pulled_at: analyticsRetryStamp() };
+    }
+
+    if (!metrics) {
+      console.warn(
+        `[analytics] No metrics in Zernio response for post ${postId} (${zernioPostId}); retrying in 24h`
+      );
+      return { analytics_pulled_at: nowIso };
+    }
+
+    return {
+      impressions: metrics.impressions ?? null,
+      reach: metrics.reach ?? null,
+      engagement: metrics.engagementRate ?? null,
+      clicks: metrics.clicks ?? null,
+      analytics_pulled_at: nowIso,
+    };
+  } catch (err) {
+    if (isTransientAnalyticsError(err)) {
+      console.warn(
+        `[analytics] Transient failure pulling post ${postId}; retrying in ${ANALYTICS_RETRY_BACKOFF_MS / 60000}m:`,
+        err
+      );
+      return { analytics_pulled_at: analyticsRetryStamp() };
+    }
+
+    console.warn(
+      `[analytics] Failed to pull for post ${postId} (${zernioPostId}); retrying in 24h:`,
+      err
+    );
+    return { analytics_pulled_at: nowIso };
+  }
+}
+
+export async function getPostAnalytics(postId: string): Promise<void> {
+  try {
+    const supabase = createAdminClient();
+
+    const { data: post } = await supabase
       .from("posts")
-      .update({
-        impressions: analytics.impressions ?? null,
-        reach: analytics.reach ?? null,
-        engagement: analytics.engagement_rate ?? analytics.engagement ?? null,
-        clicks: analytics.clicks ?? null,
-        analytics_pulled_at: new Date().toISOString(),
-      })
+      .select("zernio_post_id, company_id")
+      .eq("id", postId)
+      .single();
+
+    if (!post?.zernio_post_id) {
+      return;
+    }
+
+    const update = await pullAnalyticsUpdate(postId, post.zernio_post_id);
+
+    const { error } = await supabase
+      .from("posts")
+      .update(update)
       .eq("id", postId);
+
+    if (error) {
+      console.warn(
+        `[analytics] Failed to save analytics for post ${postId}:`,
+        error.message
+      );
+    }
   } catch (err) {
     console.warn(`[analytics] Failed to pull for post ${postId}:`, err);
   }
