@@ -1,0 +1,42 @@
+{
+  "slideCount": 5,
+  "aspectRatio": "1:1",
+  "ordering": [
+    {
+      "index": 0,
+      "role": "intro",
+      "status": "ready",
+      "file": "slide-0-intro.jpg"
+    },
+    {
+      "index": 1,
+      "role": "body",
+      "status": "ready",
+      "file": "slide-1-body.jpg"
+    },
+    {
+      "index": 2,
+      "role": "body",
+      "status": "ready",
+      "file": "slide-2-body.jpg"
+    },
+    {
+      "index": 3,
+      "role": "body",
+      "status": "ready",
+      "file": "slide-3-body-retried.jpg"
+    },
+    {
+      "index": 4,
+      "role": "cta",
+      "status": "ready",
+      "file": "slide-4-cta.jpg"
+    }
+  ],
+  "branding": {
+    "brandName": "Tropical Battery",
+    "primaryColor": "#C8102E",
+    "engine": "sharp+svg-programmatic"
+  },
+  "paidGeneration": false
+}

@@ -43,9 +43,10 @@ Existing branding compose is synchronous and can exceed Vercel `maxDuration` (Ho
 
 ## Proposed path (awaiting your approval)
 1. Keep `CREATIVE_VIDEO_ENABLED=false` in all environments.
-2. Prefer **Gemini Omni Flash** only after explicit paid authorization + Interactions API wiring.
-3. Move branding/poll off the request path.
-4. No new subscriptions or providers without approval.
+2. **Preferred zero-extra-cost path:** programmatic FFmpeg Ken Burns from existing product / Cloudflare stills (local worker first; optional short-clip Vercel route later). Detail: `reports/PHASE3_LOCAL_ACCEPTANCE_PREP.md` §5.
+3. Prefer **Gemini Omni Flash** only after explicit paid authorization + Interactions API wiring.
+4. Move branding/poll off the request path.
+5. No new subscriptions or providers without approval.
 
 ## API costs this phase
 **$0** — investigation and code gates only; no generation calls.
