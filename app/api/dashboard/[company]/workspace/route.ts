@@ -3,7 +3,6 @@ import { apiError, apiSuccess } from "@/lib/api/response";
 import { isSingleCompanySlug } from "@/lib/config/single-company";
 import {
   buildWorkspaceSummary,
-  filterWorkspacePosts,
   parseWorkspaceFilters,
   selectWorkspaceBaseline,
   sortWorkspacePosts,
@@ -21,10 +20,11 @@ type RouteContext = {
 const POST_LIMIT = 500;
 
 /**
- * Content Workspace payload: posts (filtered), content runs, summary counts.
- * Query: status, type, q, week (yyyy-MM-dd), includeArchived.
- * Summary counts always cover the full (non-UAT) workspace so status chips
- * stay stable while filtering.
+ * Content Workspace payload: baseline posts + runs + summary.
+ * Returns the same baseline the approve page SSR uses (UAT excluded;
+ * archived only when requested). Status/type/search/week filtering stays
+ * client-side so refresh cannot drop published records from local state.
+ * Query: includeArchived (and optional status=archived).
  */
 export async function GET(request: Request, { params }: RouteContext) {
   try {
@@ -67,9 +67,8 @@ export async function GET(request: Request, { params }: RouteContext) {
 
     const includeArchived =
       filters.includeArchived || filters.status === "archived";
-    const baseline = selectWorkspaceBaseline(allPosts, { includeArchived });
     const posts = sortWorkspacePosts(
-      filterWorkspacePosts(baseline, filters, contentRuns)
+      selectWorkspaceBaseline(allPosts, { includeArchived })
     );
 
     return apiSuccess({

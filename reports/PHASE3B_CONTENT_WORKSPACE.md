@@ -23,6 +23,9 @@
 - Full Creative Studio not in scope.
 - Screenshots captured during Phase 3F local UAT.
 
+## Follow-up (post-[Report writer](8fc8805b-e03d-4a2c-84da-adde7e9fc230))
+- Workspace API refresh now returns the SSR baseline (not status-prefiltered), so published/historical rows are no longer dropped when filters change or polling refreshes.
+
 ## Migrations
 See `supabase/migrations/20261208150000_phase3_consolidated.sql` (archive columns).
 
