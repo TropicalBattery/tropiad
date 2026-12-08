@@ -2,6 +2,10 @@
 // run-now / cycles trigger. Call this route with Bearer CRON_SECRET if
 // auto-creation is needed later.
 
+import {
+  demoAutomationPausedMessage,
+  isDemoMode,
+} from "@/lib/api/demo-mode";
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { createWeeklyRun } from "@/lib/agents/run-processor";
 import { getSingleCompanyId } from "@/lib/config/single-company";
@@ -20,6 +24,14 @@ function verifyCronAuth(request: Request): boolean {
 export async function GET(request: Request) {
   if (!verifyCronAuth(request)) {
     return apiError("Unauthorized", 401);
+  }
+
+  if (isDemoMode()) {
+    return apiSuccess({
+      demoMode: true,
+      runsEnsured: 0,
+      message: demoAutomationPausedMessage(),
+    });
   }
 
   const companyId = getSingleCompanyId();

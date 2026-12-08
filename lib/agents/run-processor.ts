@@ -453,12 +453,14 @@ async function runPublishing(
 async function sweepReadyApprovedPosts(runId: string): Promise<void> {
   const admin = createAdminClient();
 
+  // Only posts with explicit publication authorization (scheduled_at set).
   const { data: readyToPublish } = await admin
     .from("posts")
     .select("*")
     .eq("run_id", runId)
     .eq("gate2_status", "approved")
     .eq("pipeline_stage", "ready")
+    .not("scheduled_at", "is", null)
     .limit(3);
 
   if (readyToPublish && readyToPublish.length > 0) {
@@ -549,10 +551,12 @@ async function handleGate1PendingRun(
     );
   }
 
+  // Only terminal production outcomes may advance the run. "producing" is
+  // unresolved work — treating it as complete incorrectly marks gate2 ready.
   const allProcessed =
     (approvedPosts ?? []).length > 0 &&
     (approvedPosts ?? []).every((post) =>
-      ["ready", "producing", "failed"].includes(post.pipeline_stage)
+      ["ready", "failed"].includes(post.pipeline_stage)
     );
 
   if (allProcessed) {
@@ -606,6 +610,7 @@ async function handleGate2PendingRun(
     .eq("run_id", run.id)
     .eq("gate2_status", "approved")
     .eq("pipeline_stage", "ready")
+    .not("scheduled_at", "is", null)
     .order("created_at", { ascending: true })
     .limit(3);
 

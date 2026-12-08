@@ -110,9 +110,9 @@ describe("approval-cycles", () => {
     }),
   ];
 
-  it("defaults to the newest active cycle preferring the current week", () => {
+  it("defaults to All pending (does not auto-select a historical cycle)", () => {
     const options = buildApprovalCycleOptions(posts, runs, CURRENT_WEEK);
-    expect(resolveRunSelection(options, null)).toBe("run-current");
+    expect(resolveRunSelection(options, null)).toBe(ALL_PENDING_RUN_VALUE);
     expect(options[0].runId).toBe("run-current");
     expect(options[0].isCurrent).toBe(true);
   });
@@ -120,6 +120,13 @@ describe("approval-cycles", () => {
   it("selects an older cycle when requested via url", () => {
     const options = buildApprovalCycleOptions(posts, runs, CURRENT_WEEK);
     expect(resolveRunSelection(options, "run-older")).toBe("run-older");
+  });
+
+  it("falls back to All pending for unknown run ids", () => {
+    const options = buildApprovalCycleOptions(posts, runs, CURRENT_WEEK);
+    expect(resolveRunSelection(options, "missing-run")).toBe(
+      ALL_PENDING_RUN_VALUE
+    );
   });
 
   it("filters Gate 1 posts by run_id", () => {
@@ -199,7 +206,7 @@ describe("approval-cycles", () => {
     ]);
   });
 
-  it("automatically selects the next available cycle", () => {
+  it("falls back to All pending when the selected cycle disappears", () => {
     const withoutCurrent = posts.filter(
       (post) => post.run_id !== "run-current"
     );
@@ -208,7 +215,9 @@ describe("approval-cycles", () => {
       runs,
       CURRENT_WEEK
     );
-    expect(resolveNextRunSelection(options, "run-current")).toBe("run-older");
+    expect(resolveNextRunSelection(options, "run-current")).toBe(
+      ALL_PENDING_RUN_VALUE
+    );
   });
 
   it("computes older-cycle warning count", () => {

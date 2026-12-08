@@ -8,6 +8,12 @@ export type SessionUser = {
   companyId: string | null;
   companySlug: string | null;
   companyName: string | null;
+  /**
+   * True when public.user_roles contained a matching tropical-battery membership
+   * row for this email. False/absent means role was not membership-verified.
+   */
+  membershipVerified?: boolean;
+  tenantId?: string | null;
 };
 
 function getInitials(name: string, email: string): string {

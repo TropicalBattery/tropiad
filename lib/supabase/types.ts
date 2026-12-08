@@ -228,6 +228,14 @@ export type Database = {
           production_mode?: string | null;
           creative_style?: string | null;
           aspect_ratio?: string | null;
+          // Phase 3 additive (see 20261208150000_phase3_consolidated.sql) — optional until migration
+          publish_authorized_at?: string | null;
+          publish_authorized_by?: string | null;
+          publication_authorization_status?: string | null;
+          archived_at?: string | null;
+          archived_by?: string | null;
+          carousel_document?: Json | null;
+          error_code?: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -273,6 +281,13 @@ export type Database = {
           production_mode?: string | null;
           creative_style?: string | null;
           aspect_ratio?: string | null;
+          publish_authorized_at?: string | null;
+          publish_authorized_by?: string | null;
+          publication_authorization_status?: string | null;
+          archived_at?: string | null;
+          archived_by?: string | null;
+          carousel_document?: Json | null;
+          error_code?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -318,6 +333,13 @@ export type Database = {
           creative_style?: string | null;
           aspect_ratio?: string | null;
           overstock_recommendation_id?: string | null;
+          publish_authorized_at?: string | null;
+          publish_authorized_by?: string | null;
+          publication_authorization_status?: string | null;
+          archived_at?: string | null;
+          archived_by?: string | null;
+          carousel_document?: Json | null;
+          error_code?: string | null;
           created_at?: string;
           updated_at?: string;
         };

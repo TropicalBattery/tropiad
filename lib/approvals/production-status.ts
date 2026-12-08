@@ -42,15 +42,24 @@ export function isInProduction(post: Post): boolean {
     return false;
   }
 
-  if (post.gate2_status === "approved") {
-    return false;
-  }
-
   if (
     post.pipeline_stage === "published" ||
     post.pipeline_stage === "rejected"
   ) {
     return false;
+  }
+
+  // Approved creatives (awaiting publish auth) belong in the review/publish tab.
+  if (post.gate2_status === "approved" && post.pipeline_stage === "ready") {
+    return false;
+  }
+
+  if (post.gate2_status === "approved") {
+    // e.g. awaiting_connection after authorize — still operationally "in flight"
+    return (
+      post.pipeline_stage === "awaiting_connection" ||
+      PRODUCTION_STAGES.has(post.pipeline_stage)
+    );
   }
 
   if (post.pipeline_stage === "ready" && post.gate2_status === "pending") {
@@ -63,6 +72,40 @@ export function isInProduction(post: Post): boolean {
   }
 
   return PRODUCTION_STAGES.has(post.pipeline_stage);
+}
+
+/** Distinguish waiting / interrupted / failed / actively generating for UI. */
+export type ProductionAttentionKind =
+  | "failed"
+  | "interrupted"
+  | "waiting"
+  | "generating"
+  | "awaiting_connection";
+
+export function resolveProductionAttentionKind(
+  post: Post
+): ProductionAttentionKind {
+  if (post.pipeline_stage === "failed") {
+    return "failed";
+  }
+  if (post.pipeline_stage === "awaiting_connection") {
+    return "awaiting_connection";
+  }
+  if (post.pipeline_stage === "producing") {
+    return "generating";
+  }
+  if (
+    post.pipeline_stage === "visual" ||
+    post.pipeline_stage === "ideation" ||
+    post.pipeline_stage === "copywriting"
+  ) {
+    // Without active cron these are waiting/interrupted rather than generating.
+    if (process.env.TROPIAD_DEMO_MODE === "true") {
+      return "waiting";
+    }
+    return post.error_message ? "interrupted" : "waiting";
+  }
+  return "waiting";
 }
 
 export function resolveProductionStatus(post: Post): ProductionStatusView {

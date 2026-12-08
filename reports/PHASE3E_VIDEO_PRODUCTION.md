@@ -1,0 +1,51 @@
+# Phase 3E — Video production redesign (investigation + safe posture)
+
+**Status:** Investigation complete. **No chargeable generation executed.**  
+**Capability remains disabled:** `CREATIVE_VIDEO_ENABLED` defaults to `false`.
+
+## Problem
+Configured Veo preview models return model-not-found / retired errors. Retrying unavailable models is blocked by the capability gate.
+
+## Option A — Programmatic animated videos
+**Approach:** Ken Burns / pan-zoom over existing product or AI stills + text overlays + brand mark + optional licensed audio.
+
+| Factor | Assessment |
+|--------|------------|
+| Cost | Free/local using Sharp + FFmpeg-style tooling |
+| Quality | Acceptable for simple branded motion ads |
+| Vercel Hobby | **Poor fit** — FFmpeg binaries, memory, and render duration exceed reliable serverless budgets |
+| Local/desktop | Viable offline or via durable worker outside this repo’s Hobby deployment |
+| Recommendation | Do **not** ship as Vercel serverless path without a durable queue/worker |
+
+## Option B — AI-generated video (current Gemini landscape, Dec 2026)
+| Option | Notes |
+|--------|-------|
+| Retired | Gemini API Veo 3.1 **preview** shut down (Oct 22, 2026). Do not retry those IDs. |
+| Gemini API replacement | `gemini-omni-1.2-flash` (Gemini Omni Flash) — text/image → video, native audio, conversational edit via Interactions API |
+| Enterprise Veo GA | `veo-3.1-generate-001` / fast / lite on Gemini Enterprise Agent Platform (provisioned; not free Hobby) |
+| Pricing | Paid; Omni Flash billed per output tokens (documented lower rates vs prior Omni 1.1). **Requires separate authorization before enablement.** |
+| Async | Provider operation / interaction ids required; bounded polling + deadlines mandatory |
+| Commercial use | Subject to Google AI / Enterprise terms — confirm before production ads |
+
+**Recommendation for tropiAd now:** keep video disabled until you authorize either (1) paid Omni/Enterprise integration with durable async jobs, or (2) an offline/programmatic render worker.
+
+## Creatomate
+Existing branding compose is synchronous and can exceed Vercel `maxDuration` (Hobby 60s). Even after a working source video path exists, branding must move to durable poll/resume (already partially modeled for raw `video_url` without branded URL).
+
+## Reliability requirements (when re-enabled)
+- Durable job state + provider operation ids
+- Bounded polling + completion deadlines
+- Classified errors (`lib/production/errors.ts`)
+- Partial artifact preservation (raw video ≠ ready)
+- Separate branding stage; never mark unbranded video ready
+- Accurate cost tracking
+- Safe retry that does not duplicate paid submissions (claim/ambiguous tokens)
+
+## Proposed path (awaiting your approval)
+1. Keep `CREATIVE_VIDEO_ENABLED=false` in all environments.
+2. Prefer **Gemini Omni Flash** only after explicit paid authorization + Interactions API wiring.
+3. Move branding/poll off the request path.
+4. No new subscriptions or providers without approval.
+
+## API costs this phase
+**$0** — investigation and code gates only; no generation calls.

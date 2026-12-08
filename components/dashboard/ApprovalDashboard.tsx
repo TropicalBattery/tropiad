@@ -34,6 +34,8 @@ import {
   formatGroupHeadingMeta,
   formatWeekOfLabel,
   groupPostsByCycle,
+  isApprovalQueuePost,
+  isGate2Pending,
   olderUnresolvedPendingCount,
   oldestUnresolvedRunId,
   resolveApprovalTab,
@@ -41,9 +43,7 @@ import {
   uniqueCycleCountForPosts,
   type ApprovalQueueTab,
 } from "@/lib/approvals/approval-cycles";
-import { isGate2Pending } from "@/lib/approvals/approval-cycles";
 import type { RejectionGate } from "@/lib/constants/rejection-reasons";
-import { createClient } from "@/lib/supabase/client";
 import type {
   BrandConfig,
   Company,
@@ -65,6 +65,7 @@ type BulkConfirmState = {
 
 type ApprovalDashboardProps = {
   embedded?: boolean;
+  demoMode?: boolean;
   initialTab?: ApprovalQueueTab | "concepts" | "posts";
   initialRun?: string | null;
   initialCompany: Company;
@@ -76,6 +77,7 @@ type ApprovalDashboardProps = {
 
 export function ApprovalDashboard({
   embedded = false,
+  demoMode = false,
   initialTab,
   initialRun = null,
   initialCompany,
@@ -412,57 +414,39 @@ export function ApprovalDashboard({
   async function approvePostViaApi(
     postId: string,
     gate: 1 | 2,
-    rollbackPosts: Post[],
-    options?: { publishNow?: boolean }
-  ): Promise<boolean> {
+    rollbackPosts: Post[]
+  ): Promise<{ ok: boolean; message?: string; post?: Post }> {
     const response = await fetch(`/api/posts/${postId}/approve`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        gate,
-        ...(options?.publishNow ? { publishNow: true } : {}),
-      }),
+      body: JSON.stringify({ gate }),
     });
 
-    const payload = (await response.json()) as ApiPayload;
+    const payload = (await response.json()) as {
+      data: { post?: Post; message?: string; published?: boolean } | null;
+      error: string | null;
+    };
 
     if (!response.ok || payload.error) {
       setPosts(rollbackPosts);
       toast.error(payload.error ?? "Failed to approve.");
-      return false;
+      return { ok: false };
     }
 
-    return true;
-  }
-
-  async function applyPostUpdate(
-    postId: string,
-    updates: Partial<Post>,
-    rollbackPosts: Post[]
-  ) {
-    const supabase = createClient();
-    const { error } = await supabase
-      .from("posts")
-      .update(updates)
-      .eq("id", postId);
-
-    if (error) {
-      setPosts(rollbackPosts);
-      toast.error(error.message);
-      throw error;
-    }
+    return {
+      ok: true,
+      message: payload.data?.message,
+      post: payload.data?.post,
+    };
   }
 
   function removePostIfNotPending(postId: string, updates: Partial<Post>) {
     setPosts((current) =>
       current
         .map((post) => (post.id === postId ? { ...post, ...updates } : post))
-        .filter(
-          (post) =>
-            post.gate1_status === "pending" || post.gate2_status === "pending"
-        )
+        .filter((post) => isApprovalQueuePost(post))
     );
   }
 
@@ -539,8 +523,19 @@ export function ApprovalDashboard({
 
     try {
       const approved = await approvePostViaApi(postId, 1, rollbackPosts);
-      if (approved) {
-        toast.success("Concept approved.");
+      if (approved.ok) {
+        if (approved.post) {
+          setPosts((current) => {
+            const mapped = current.map((post) =>
+              post.id === postId ? { ...post, ...approved.post! } : post
+            );
+            if (!mapped.some((post) => post.id === postId)) {
+              return [...mapped, approved.post!].filter(isApprovalQueuePost);
+            }
+            return mapped.filter(isApprovalQueuePost);
+          });
+        }
+        toast.success(approved.message ?? "Concept approved.");
       }
     } finally {
       setIsUpdating(false);
@@ -609,14 +604,13 @@ export function ApprovalDashboard({
               : {
                   ...post,
                   gate2_status: "approved",
+                  pipeline_stage: "ready",
                   gate2_reviewed_at: now,
+                  scheduled_at: null,
                 }
             : post
         )
-        .filter(
-          (post) =>
-            post.gate1_status === "pending" || post.gate2_status === "pending"
-        )
+        .filter((post) => isApprovalQueuePost(post))
     );
 
     setIsUpdating(true);
@@ -627,7 +621,7 @@ export function ApprovalDashboard({
     try {
       for (const postId of postIds) {
         const approved = await approvePostViaApi(postId, gate, rollbackPosts);
-        if (!approved) {
+        if (!approved.ok) {
           failedIds.push(postId);
           break;
         }
@@ -641,7 +635,7 @@ export function ApprovalDashboard({
         toast.success(
           gate === 1
             ? `Approved ${postIds.length} concepts.`
-            : `Approved ${postIds.length} posts.`
+            : `Approved ${postIds.length} creatives (publishing not started).`
         );
       }
 
@@ -673,7 +667,9 @@ export function ApprovalDashboard({
     const now = new Date().toISOString();
     const updates = {
       gate2_status: "approved",
+      pipeline_stage: "ready",
       gate2_reviewed_at: now,
+      scheduled_at: null,
     };
 
     removePostIfNotPending(postId, updates);
@@ -681,8 +677,22 @@ export function ApprovalDashboard({
 
     try {
       const approved = await approvePostViaApi(postId, 2, rollbackPosts);
-      if (approved) {
-        toast.success("Post approved and queued for publishing.");
+      if (approved.ok) {
+        if (approved.post) {
+          setPosts((current) => {
+            const mapped = current.map((post) =>
+              post.id === postId ? { ...post, ...approved.post! } : post
+            );
+            if (!mapped.some((post) => post.id === postId)) {
+              return [...mapped, approved.post!].filter(isApprovalQueuePost);
+            }
+            return mapped.filter(isApprovalQueuePost);
+          });
+        }
+        toast.success(
+          approved.message ??
+            "Creative approved. Publishing was not started — authorize publication separately."
+        );
       }
     } finally {
       setIsUpdating(false);
@@ -691,22 +701,48 @@ export function ApprovalDashboard({
 
   async function handleGate2PublishNow(postId: string) {
     const rollbackPosts = posts;
-    const now = new Date().toISOString();
-    const updates = {
-      gate2_status: "approved",
-      gate2_reviewed_at: now,
-      scheduled_at: now,
-    };
-
-    removePostIfNotPending(postId, updates);
     setIsUpdating(true);
 
     try {
-      const approved = await approvePostViaApi(postId, 2, rollbackPosts, {
-        publishNow: true,
+      // Ensure creative is approved first (no publish).
+      const current = posts.find((post) => post.id === postId);
+      if (current && current.gate2_status !== "approved") {
+        const approved = await approvePostViaApi(postId, 2, rollbackPosts);
+        if (!approved.ok) {
+          return;
+        }
+      }
+
+      const response = await fetch(`/api/posts/${postId}/authorize-publish`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ publishNow: true }),
       });
-      if (approved) {
-        toast.success("Post published now.");
+      const payload = (await response.json()) as {
+        data: {
+          published?: boolean;
+          message?: string;
+          publishError?: string;
+        } | null;
+        error: string | null;
+      };
+
+      if (!response.ok || payload.error) {
+        setPosts(rollbackPosts);
+        toast.error(payload.error ?? "Publication authorization failed.");
+        return;
+      }
+
+      if (payload.data?.published) {
+        setPosts((current) => current.filter((post) => post.id !== postId));
+        toast.success(payload.data.message ?? "Post published now.");
+      } else {
+        toast.error(
+          payload.data?.publishError ??
+            payload.data?.message ??
+            "Creative may be approved, but publishing did not complete."
+        );
+        void refreshQueue();
       }
     } finally {
       setIsUpdating(false);
@@ -719,14 +755,40 @@ export function ApprovalDashboard({
       gate2_status: "edit_requested",
       edit_feedback: feedback,
       gate2_reviewed_at: new Date().toISOString(),
+      pipeline_stage: "copywriting",
+      scheduled_at: null,
     };
 
     removePostIfNotPending(postId, updates);
     setIsUpdating(true);
 
     try {
-      await applyPostUpdate(postId, updates, rollbackPosts);
-      toast.success("Edit request submitted.");
+      const response = await fetch(`/api/posts/${postId}/edit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gate: 2, content: feedback }),
+      });
+      const payload = (await response.json()) as {
+        data: { message?: string; post?: Post } | null;
+        error: string | null;
+      };
+
+      if (!response.ok || payload.error) {
+        setPosts(rollbackPosts);
+        toast.error(payload.error ?? "Failed to submit edit request.");
+        return;
+      }
+
+      if (payload.data?.post) {
+        setPosts((current) =>
+          current
+            .map((post) =>
+              post.id === postId ? { ...post, ...payload.data!.post! } : post
+            )
+            .filter(isApprovalQueuePost)
+        );
+      }
+      toast.success(payload.data?.message ?? "Edit request submitted.");
     } finally {
       setIsUpdating(false);
     }
@@ -745,6 +807,12 @@ export function ApprovalDashboard({
 
   const content = (
     <div className="space-y-6">
+      {demoMode ? (
+        <div className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
+          Demo mode is on — automated content runs, video polling, and social
+          publishing are paused. You can still review and approve creatives.
+        </div>
+      ) : null}
       {!embedded && (
         <CycleStatus
           cycle={cycle}

@@ -1,4 +1,9 @@
 import { apiError, apiSuccess } from "@/lib/api/response";
+import {
+  demoAutomationPausedMessage,
+  isDemoMode,
+} from "@/lib/api/demo-mode";
+import { isVideoProductionEnabled } from "@/lib/creative/capabilities";
 import { pollVideoCompletion } from "@/lib/agents/visual";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -22,6 +27,22 @@ function delay(ms: number): Promise<void> {
 export async function GET(request: Request) {
   if (!verifyCronAuth(request)) {
     return apiError("Unauthorized", 401);
+  }
+
+  if (isDemoMode()) {
+    return apiSuccess({
+      demoMode: true,
+      checked: 0,
+      message: demoAutomationPausedMessage(),
+    });
+  }
+
+  if (!isVideoProductionEnabled()) {
+    return apiSuccess({
+      videoDisabled: true,
+      checked: 0,
+      message: "Video production disabled — poll skipped.",
+    });
   }
 
   const admin = createAdminClient();

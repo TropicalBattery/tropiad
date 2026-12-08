@@ -1,7 +1,8 @@
 import { triggerGate2Revision } from "@/lib/api/agents";
 import { apiError, apiSuccess } from "@/lib/api/response";
+import { isDemoMode, demoAutomationPausedMessage } from "@/lib/api/demo-mode";
+import { requirePostMutationAccess } from "@/lib/api/require-post-access";
 import { advanceRun } from "@/lib/agents/run-processor";
-import { createAdminClient } from "@/lib/supabase/admin";
 
 /** Hobby ceiling is 60s (legacy Hobby default is ~10s without this). */
 export const maxDuration = 60;
@@ -19,6 +20,11 @@ type EditBody = {
 
 export async function POST(request: Request, { params }: RouteContext) {
   try {
+    const access = await requirePostMutationAccess(params.id);
+    if (!access.ok) {
+      return access.response;
+    }
+
     const body = (await request.json()) as EditBody;
 
     if (body.gate !== 1 && body.gate !== 2) {
@@ -29,11 +35,19 @@ export async function POST(request: Request, { params }: RouteContext) {
       return apiError("content is required.", 400);
     }
 
-    const supabase = createAdminClient();
+    const { admin, post, companyId } = access;
     const now = new Date().toISOString();
 
+    const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
+    if (isLiveUatPost(post)) {
+      return apiError(
+        "Live UAT posts must be managed in /live-uat, not the production queue.",
+        403
+      );
+    }
+
     if (body.gate === 1) {
-      const { data, error } = await supabase
+      const { data, error } = await admin
         .from("posts")
         .update({
           concept: body.content.trim(),
@@ -42,6 +56,7 @@ export async function POST(request: Request, { params }: RouteContext) {
           gate1_reviewed_at: now,
         })
         .eq("id", params.id)
+        .eq("company_id", companyId)
         .select("*")
         .single();
 
@@ -49,7 +64,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         return apiError(error?.message ?? "Post not found.", 404);
       }
 
-      if (data.run_id) {
+      if (data.run_id && !isDemoMode()) {
         void advanceRun(data.run_id).catch((err) => {
           console.error("[edit] advanceRun error:", err);
         });
@@ -57,19 +72,24 @@ export async function POST(request: Request, { params }: RouteContext) {
 
       return apiSuccess({
         post: data,
-        message: "Concept updated and approved.",
+        message: isDemoMode()
+          ? `Concept updated and approved. ${demoAutomationPausedMessage()}`
+          : "Concept updated and approved.",
+        demoMode: isDemoMode(),
       });
     }
 
-    const { data, error } = await supabase
+    const { data, error } = await admin
       .from("posts")
       .update({
         edit_feedback: body.content.trim(),
         gate2_status: "edit_requested",
         gate2_reviewed_at: now,
         pipeline_stage: "copywriting",
+        scheduled_at: null,
       })
       .eq("id", params.id)
+      .eq("company_id", companyId)
       .select("*")
       .single();
 
@@ -77,11 +97,16 @@ export async function POST(request: Request, { params }: RouteContext) {
       return apiError(error?.message ?? "Post not found.", 404);
     }
 
-    triggerGate2Revision(data);
+    if (!isDemoMode()) {
+      triggerGate2Revision(data);
+    }
 
     return apiSuccess({
       post: data,
-      message: "Edit request saved. Caption and visual regeneration started.",
+      message: isDemoMode()
+        ? `Edit request saved. ${demoAutomationPausedMessage()}`
+        : "Edit request saved. Caption and visual regeneration started.",
+      demoMode: isDemoMode(),
     });
   } catch (error) {
     const message =

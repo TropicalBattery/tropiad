@@ -1,3 +1,4 @@
+import { requireAdminSession } from "@/lib/admin/require-admin";
 import { apiError, apiSuccess } from "@/lib/api/response";
 import {
   advanceLiveUatPost,
@@ -16,6 +17,10 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
+    const session = await requireAdminSession();
+    if (!session) {
+      return apiError("Unauthorized.", 401);
+    }
     const status = await getLiveUatStatus();
     return apiSuccess(status);
   } catch (error) {
@@ -41,19 +46,24 @@ type Body = {
 
 export async function POST(request: Request) {
   try {
+    const session = await requireAdminSession();
+    if (!session) {
+      return apiError("Unauthorized.", 401);
+    }
+
     const body = (await request.json()) as Body;
     switch (body.action) {
       case "start": {
-        const session = await startLiveUatSession();
+        const liveSession = await startLiveUatSession();
         return apiSuccess({
-          session,
+          session: liveSession,
           message: "Live UAT trend + ideation complete.",
         });
       }
       case "resume": {
-        const session = await resumeLiveUatSession();
+        const liveSession = await resumeLiveUatSession();
         return apiSuccess({
-          session,
+          session: liveSession,
           message:
             "Live UAT resume complete (local recovery preferred; otherwise claude_retry).",
         });
@@ -102,7 +112,10 @@ export async function POST(request: Request) {
       }
       case "probe_cloudflare": {
         const probe = await getCloudflareProbeStatus();
-        return apiSuccess({ probe, message: "Cloudflare read-only probe complete." });
+        return apiSuccess({
+          probe,
+          message: "Cloudflare read-only probe complete.",
+        });
       }
       default:
         return apiError("Unknown action.", 400);

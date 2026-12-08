@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { apiError, apiSuccess } from "@/lib/api/response";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { requirePostMutationAccess } from "@/lib/api/require-post-access";
 
 type RouteContext = {
   params: {
@@ -30,6 +30,11 @@ const rejectBodySchema = z
 
 export async function POST(request: Request, { params }: RouteContext) {
   try {
+    const access = await requirePostMutationAccess(params.id);
+    if (!access.ok) {
+      return access.response;
+    }
+
     const parsed = rejectBodySchema.safeParse(await request.json());
 
     if (!parsed.success) {
@@ -39,17 +44,15 @@ export async function POST(request: Request, { params }: RouteContext) {
     }
 
     const { gate, reasons, freeText } = parsed.data;
-    const supabase = createAdminClient();
+    const { admin, post, companyId } = access;
     const now = new Date().toISOString();
 
-    const { data: post, error: postError } = await supabase
-      .from("posts")
-      .select("id, company_id, concept, caption")
-      .eq("id", params.id)
-      .single();
-
-    if (postError || !post) {
-      return apiError(postError?.message ?? "Post not found.", 404);
+    const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
+    if (isLiveUatPost(post)) {
+      return apiError(
+        "Live UAT posts must be managed in /live-uat, not the production queue.",
+        403
+      );
     }
 
     const postUpdates =
@@ -67,16 +70,17 @@ export async function POST(request: Request, { params }: RouteContext) {
             updated_at: now,
           };
 
-    const { error: updateError } = await supabase
+    const { error: updateError } = await admin
       .from("posts")
       .update(postUpdates)
-      .eq("id", params.id);
+      .eq("id", params.id)
+      .eq("company_id", companyId);
 
     if (updateError) {
       return apiError(updateError.message, 500);
     }
 
-    const { error: feedbackError } = await supabase
+    const { error: feedbackError } = await admin
       .from("rejection_feedback")
       .insert({
         company_id: post.company_id,

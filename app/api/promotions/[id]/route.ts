@@ -1,4 +1,5 @@
 import { apiError, apiSuccess } from "@/lib/api/response";
+import { requireAppSession } from "@/lib/api/require-post-access";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { Promotion } from "@/lib/supabase/types";
 import { updatePromotionStatusSchema } from "@/lib/validations/promotions";
@@ -9,6 +10,11 @@ type RouteContext = {
 
 export async function PATCH(request: Request, { params }: RouteContext) {
   try {
+    const access = await requireAppSession();
+    if (!access.ok) {
+      return access.response;
+    }
+
     const body: unknown = await request.json();
     const parsed = updatePromotionStatusSchema.safeParse(body);
 
@@ -24,6 +30,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       .from("promotions")
       .update({ status: parsed.data.status })
       .eq("id", params.id)
+      .eq("company_id", access.companyId)
       .select("*")
       .single();
 

@@ -37,7 +37,7 @@ export async function getProfileForClient(
 
   const role = parseAppRole(roleRow?.role ?? null);
 
-  if (!isAllowedAppRole(role)) {
+  if (!isAllowedAppRole(role) || !roleRow) {
     return {
       id: userId,
       email,
@@ -46,6 +46,8 @@ export async function getProfileForClient(
       companyId: null,
       companySlug: null,
       companyName: null,
+      membershipVerified: false,
+      tenantId: null,
     };
   }
 
@@ -57,5 +59,7 @@ export async function getProfileForClient(
     companyId: pinned.companyId,
     companySlug: pinned.companySlug,
     companyName: pinned.companyName,
+    membershipVerified: true,
+    tenantId: "tropical-battery",
   };
 }

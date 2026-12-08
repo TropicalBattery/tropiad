@@ -8,6 +8,7 @@ import {
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logCostEvent } from "@/lib/agents/cost-tracking";
 import { getZernioClient } from "@/lib/zernio/client";
+import { getCarouselSlideUrls } from "@/lib/creative/carousel/document";
 import type { BrandConfig, Post } from "@/lib/supabase/types";
 
 const ZERNIO_BASE_URL = "https://zernio.com/api/v1";
@@ -162,6 +163,19 @@ function buildMediaItems(post: Post): ZernioMediaItem[] {
     return [{ type: "video", url: videoToPublish }];
   }
 
+  // Multi-slide carousel: send all slide image URLs when available.
+  // Platform constraints (e.g. Instagram carousel limits) are enforced by Zernio.
+  // No live publish is executed from this helper during Phase 3 development.
+  const contentType = post.content_type.trim().toLowerCase();
+  if (contentType === "carousel") {
+    const slideUrls = getCarouselSlideUrls(
+      (post as Post & { carousel_document?: unknown }).carousel_document
+    );
+    if (slideUrls.length > 0) {
+      return slideUrls.map((url) => ({ type: "image" as const, url }));
+    }
+  }
+
   if (post.image_url) {
     return [{ type: "image", url: post.image_url }];
   }
@@ -225,19 +239,22 @@ export async function publishPost(
   let post = await fetchPost(postId);
   const immediate = Boolean(context?.immediate);
 
-  if (
-    process.env.TROPIAD_DEMO_MODE === "true" ||
-    process.env.TROPIAD_PUBLISHING_ENABLED === "false"
-  ) {
-    throw new Error(
-      "Publishing disabled (TROPIAD_DEMO_MODE or TROPIAD_PUBLISHING_ENABLED=false)."
-    );
-  }
+  const { assertPublishingAllowed } = await import("@/lib/api/demo-mode");
+  assertPublishingAllowed();
 
   const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
   if (isLiveUatPost(post)) {
     throw new Error(
       "Live UAT safety guard: publishPost/Zernio is blocked for Live UAT posts."
+    );
+  }
+
+  const { isPublishAuthorized } = await import(
+    "@/lib/agents/publish-authorization"
+  );
+  if (!isPublishAuthorized(post)) {
+    throw new Error(
+      "Publication not authorized. Creative approval alone cannot publish — authorize or schedule publication first."
     );
   }
 

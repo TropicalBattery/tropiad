@@ -1,8 +1,7 @@
 import { apiError, apiSuccess } from "@/lib/api/response";
-import { calculateScheduledAt } from "@/lib/agents/calculate-scheduled-at";
+import { requirePostMutationAccess } from "@/lib/api/require-post-access";
 import { advanceRun } from "@/lib/agents/run-processor";
-import { publishPost } from "@/lib/agents/scheduler";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { isDemoMode, demoAutomationPausedMessage } from "@/lib/api/demo-mode";
 
 /**
  * Hobby ceiling is 60s. Image poll max wait is 50s so we return a clean
@@ -20,30 +19,28 @@ type RouteContext = {
 
 type ApproveBody = {
   gate?: 1 | 2;
-  /** Gate 2 only: approve and publish to Zernio immediately (publishNow). */
+  /**
+   * @deprecated Gate 2 no longer publishes. Use POST /api/posts/[id]/publish
+   * or /authorize-publish. Ignored if present.
+   */
   publishNow?: boolean;
 };
 
 export async function POST(request: Request, { params }: RouteContext) {
   try {
+    const access = await requirePostMutationAccess(params.id);
+    if (!access.ok) {
+      return access.response;
+    }
+
     const body = (await request.json()) as ApproveBody;
 
     if (body.gate !== 1 && body.gate !== 2) {
       return apiError("gate must be 1 or 2.", 400);
     }
 
-    const supabase = createAdminClient();
+    const { admin, post, companyId } = access;
     const now = new Date().toISOString();
-
-    const { data: post, error: postError } = await supabase
-      .from("posts")
-      .select("*")
-      .eq("id", params.id)
-      .single();
-
-    if (postError || !post) {
-      return apiError(postError?.message ?? "Post not found.", 404);
-    }
 
     const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
     const liveUat = isLiveUatPost(post);
@@ -55,7 +52,7 @@ export async function POST(request: Request, { params }: RouteContext) {
           403
         );
       }
-      const { data: updatedPost, error: updateError } = await supabase
+      const { data: updatedPost, error: updateError } = await admin
         .from("posts")
         .update({
           gate1_status: "approved",
@@ -63,6 +60,7 @@ export async function POST(request: Request, { params }: RouteContext) {
           gate1_reviewed_at: now,
         })
         .eq("id", params.id)
+        .eq("company_id", companyId)
         .select("*")
         .single();
 
@@ -70,7 +68,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         return apiError(updateError?.message ?? "Failed to approve concept.", 500);
       }
 
-      if (updatedPost.run_id) {
+      if (updatedPost.run_id && !isDemoMode()) {
         void advanceRun(updatedPost.run_id).catch((err) => {
           console.error("[approve] advanceRun error:", err);
         });
@@ -78,7 +76,10 @@ export async function POST(request: Request, { params }: RouteContext) {
 
       return apiSuccess({
         post: updatedPost,
-        message: "Gate 1 approved.",
+        message: isDemoMode()
+          ? `Gate 1 approved. ${demoAutomationPausedMessage()}`
+          : "Gate 1 approved.",
+        demoMode: isDemoMode(),
       });
     }
 
@@ -89,38 +90,18 @@ export async function POST(request: Request, { params }: RouteContext) {
       );
     }
 
-    const publishNow = Boolean(body.publishNow);
-    let scheduledAt: string;
-
-    if (publishNow) {
-      scheduledAt = now;
-    } else {
-      try {
-        scheduledAt = await calculateScheduledAt(
-          post.company_id,
-          post.platform
-        );
-      } catch (err) {
-        console.error(
-          "[approve] calculateScheduledAt failed, using fallback:",
-          err
-        );
-        const fallback = new Date();
-        fallback.setDate(fallback.getDate() + 1);
-        fallback.setHours(9, 0, 0, 0);
-        scheduledAt = fallback.toISOString();
-      }
-    }
-
-    const { data: updatedPost, error: updateError } = await supabase
+    // Creative approval only — never sets scheduled_at, never calls Zernio.
+    const { data: updatedPost, error: updateError } = await admin
       .from("posts")
       .update({
         gate2_status: "approved",
         pipeline_stage: "ready",
         gate2_reviewed_at: now,
-        scheduled_at: scheduledAt,
+        // Ensure creative approval alone cannot authorize publication.
+        scheduled_at: null,
       })
       .eq("id", params.id)
+      .eq("company_id", companyId)
       .select("*")
       .single();
 
@@ -128,32 +109,14 @@ export async function POST(request: Request, { params }: RouteContext) {
       return apiError(updateError?.message ?? "Failed to approve post.", 500);
     }
 
-    try {
-      const publishResult = await publishPost(
-        params.id,
-        publishNow ? { immediate: true } : undefined
-      );
-
-      return apiSuccess({
-        post: updatedPost,
-        publish: publishResult,
-        message: publishNow
-          ? "Gate 2 approved and post published now to Zernio."
-          : "Gate 2 approved and post published to Zernio.",
-      });
-    } catch (publishError) {
-      console.error("[approve] publishPost failed:", publishError);
-      const publishMessage =
-        publishError instanceof Error
-          ? publishError.message
-          : "Failed to publish post.";
-
-      return apiSuccess({
-        post: updatedPost,
-        publish: { success: false, error: publishMessage },
-        message: "Gate 2 approved, but publishing to Zernio failed.",
-      });
-    }
+    return apiSuccess({
+      post: updatedPost,
+      message: isDemoMode()
+        ? `Creative approved. Publishing remains blocked in demo mode. ${demoAutomationPausedMessage()}`
+        : "Creative approved. Use Authorize publication or Schedule to publish.",
+      published: false,
+      demoMode: isDemoMode(),
+    });
   } catch (error) {
     console.error("[approve] FATAL:", error);
     const message =

@@ -53,6 +53,13 @@ export async function generateVideoFromPrompt(params: {
 }): Promise<{ operationId: string }> {
   const { prompt } = params;
 
+  const { isVideoProductionEnabled, videoUnavailableMessage } = await import(
+    "@/lib/creative/capabilities"
+  );
+  if (!isVideoProductionEnabled()) {
+    throw new Error(videoUnavailableMessage());
+  }
+
   let operation: GenerateVideosOperation;
   try {
     const ai = getGoogleAiClient();

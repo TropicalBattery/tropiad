@@ -13,6 +13,11 @@ import {
   parseCreativeBrief,
   type CreativeBrief,
 } from "@/lib/creative/brief";
+import {
+  coerceContentTypeForIdeation,
+  isCarouselProductionEnabled,
+  isVideoProductionEnabled,
+} from "@/lib/creative/capabilities";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { BrandConfig } from "@/lib/supabase/types";
 import { getRelevantHolidays } from "@/lib/utils/holiday-dates";
@@ -223,16 +228,27 @@ function buildConceptsSystemPrompt(brand: BrandConfig): string {
     "",
     "Generate exactly 7 post concepts as a JSON array.",
     "Each object must follow this exact structure:",
-    '{ "platform": "Instagram", "concept": "Full concept description here", "content_type": "Image" | "Video" | "Carousel", "content_category": "educational" | "promotional" | "engagement", "suggested_time_tag": "morning" | "midday" | "evening" | "anytime", "voice_over": "script here max 15 words" | null, "creative_brief": { optional structured brief } }',
+    `{ "platform": "Instagram", "concept": "Full concept description here", "content_type": "${allowedContentTypesForPrompt()}", "content_category": "educational" | "promotional" | "engagement", "suggested_time_tag": "morning" | "midday" | "evening" | "anytime", "voice_over": "script here max 15 words" | null, "creative_brief": { optional structured brief } }`,
     "voice_over rules:",
     "- Required on every object — use null for Image and Carousel concepts",
-    "- Required for ALL Video concepts — a short script string or null only for atmospheric/cinematic Video",
-    "- For every Video concept, the concept string MUST end with a VOICE_OVER: tag on the final line (VOICE_OVER: \"script\" or VOICE_OVER: none). This tag is MANDATORY for Video concepts. Omitting it will cause a pipeline error.",
-    "- At least 2 of the Video concepts must have a non-null voice_over",
-    "content_type must be one of: Image, Video, Carousel.",
+    ...(isVideoProductionEnabled()
+      ? [
+          "- Required for ALL Video concepts — a short script string or null only for atmospheric/cinematic Video",
+          '- For every Video concept, the concept string MUST end with a VOICE_OVER: tag on the final line (VOICE_OVER: "script" or VOICE_OVER: none). This tag is MANDATORY for Video concepts. Omitting it will cause a pipeline error.',
+          "- At least 2 of the Video concepts must have a non-null voice_over",
+        ]
+      : [
+          "- Video production is disabled — do not emit content_type Video. Use Image stills for motion-oriented ideas.",
+        ]),
+    ...(!isCarouselProductionEnabled()
+      ? [
+          "- Multi-slide Carousel production is disabled — do not emit content_type Carousel. Use Image for multi-panel educational ideas.",
+        ]
+      : []),
+    `content_type must be one of: ${allowedContentTypesForPrompt()}.`,
     "content_category must be one of: educational, promotional, engagement.",
     "suggested_time_tag must be one of: morning, midday, evening, anytime.",
-    "Choose suggested_time_tag from content nature (e.g. morning prep routine -> morning, lunch special -> midday, dinner ambiance -> evening, FAQ carousel -> anytime).",
+    "Choose suggested_time_tag from content nature (e.g. morning prep routine -> morning, lunch special -> midday, dinner ambiance -> evening, FAQ still -> anytime).",
     "Distribute concepts across active platforms according to the content mix ratios.",
     "Assign each concept a content_category aligned with the promotional, educational, or engagement mix.",
     "",
@@ -253,7 +269,7 @@ function buildConceptsSystemPrompt(brand: BrandConfig): string {
     creativeBriefPromptContract(),
     "",
     "Return ONLY valid JSON array, no markdown.",
-    '[{ "platform": "Instagram", "concept": "...", "content_type": "Video", "content_category": "promotional", "suggested_time_tag": "midday", "voice_over": "Fresh bowls built right. Your way. Every single time." }]',
+    '[{ "platform": "Instagram", "concept": "...", "content_type": "Image", "content_category": "promotional", "suggested_time_tag": "midday", "voice_over": null }]',
   ].join("\n");
 }
 
@@ -314,10 +330,18 @@ function normalizePlatform(platform: string): string {
 }
 
 function normalizeContentType(contentType: string): string {
-  const normalized = contentType.trim().toLowerCase();
-  if (normalized === "video") return "Video";
-  if (normalized === "carousel") return "Carousel";
-  return "Image";
+  return coerceContentTypeForIdeation(contentType);
+}
+
+function allowedContentTypesForPrompt(): string {
+  const types = ["Image"];
+  if (isVideoProductionEnabled()) {
+    types.push("Video");
+  }
+  if (isCarouselProductionEnabled()) {
+    types.push("Carousel");
+  }
+  return types.join(" | ");
 }
 
 function normalizeSuggestedTimeTag(value: string | undefined): SuggestedTimeTag {

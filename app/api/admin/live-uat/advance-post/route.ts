@@ -1,3 +1,4 @@
+import { requireAdminSession } from "@/lib/admin/require-admin";
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { generateCaption, type Platform } from "@/lib/agents/copywriter";
 import { produceVisual } from "@/lib/agents/visual";
@@ -24,6 +25,11 @@ function toPlatform(value: string | null | undefined): Platform {
 export async function POST(request: Request) {
   if (process.env.NODE_ENV === "production") {
     return apiError("Live UAT advance is local-development only.", 403);
+  }
+
+  const session = await requireAdminSession();
+  if (!session) {
+    return apiError("Unauthorized.", 401);
   }
 
   let body: { postId?: string };

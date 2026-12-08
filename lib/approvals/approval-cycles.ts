@@ -1,5 +1,9 @@
 import { format, parseISO, startOfWeek } from "date-fns";
 
+import {
+  isApprovedAwaitingPublish,
+  isAuthorizedPendingPublish,
+} from "@/lib/agents/publish-authorization";
 import { isInProduction } from "@/lib/approvals/production-status";
 import type { ContentRun, Post } from "@/lib/supabase/types";
 import { getWeekStartIso } from "@/lib/utils/dashboard";
@@ -33,9 +37,19 @@ export function isGate2Pending(post: Post): boolean {
   return post.gate2_status === "pending" && post.pipeline_stage === "ready";
 }
 
+/** Approved creative awaiting explicit publish authorization (visible in queue). */
+export function isApprovedCreativeVisible(post: Post): boolean {
+  return (
+    isApprovedAwaitingPublish(post) || isAuthorizedPendingPublish(post)
+  );
+}
+
 export function isApprovalQueuePost(post: Post): boolean {
   return (
-    isGate1Pending(post) || isGate2Pending(post) || isInProduction(post)
+    isGate1Pending(post) ||
+    isGate2Pending(post) ||
+    isInProduction(post) ||
+    isApprovedCreativeVisible(post)
   );
 }
 
@@ -114,7 +128,7 @@ export function buildApprovalCycleOptions(
     if (isGate1Pending(post)) {
       existing.gate1 += 1;
     }
-    if (isGate2Pending(post)) {
+    if (isGate2Pending(post) || isApprovedCreativeVisible(post)) {
       existing.gate2 += 1;
     }
     if (isInProduction(post)) {
@@ -150,18 +164,14 @@ export function buildApprovalCycleOptions(
 }
 
 /**
- * Default: current week with pending, else newest older cycle with pending.
- * Honours a valid URL `run` value when provided.
+ * Default: All pending. Do not auto-switch to a historical cycle.
+ * Honours an explicit valid URL `run` value when provided.
  */
 export function resolveRunSelection(
   options: ApprovalCycleOption[],
   urlRun: string | null | undefined
 ): string {
-  if (options.length === 0) {
-    return ALL_PENDING_RUN_VALUE;
-  }
-
-  if (urlRun === ALL_PENDING_RUN_VALUE) {
+  if (urlRun === ALL_PENDING_RUN_VALUE || !urlRun) {
     return ALL_PENDING_RUN_VALUE;
   }
 
@@ -169,23 +179,14 @@ export function resolveRunSelection(
     return urlRun;
   }
 
-  const current = options.find((option) => option.isCurrent);
-  if (current) {
-    return current.runId;
-  }
-
-  return options[0].runId;
+  return ALL_PENDING_RUN_VALUE;
 }
 
-/** After a cycle disappears, pick the next best selection. */
+/** After a cycle disappears, fall back to All pending (never another overdue cycle). */
 export function resolveNextRunSelection(
   options: ApprovalCycleOption[],
   previousSelection: string
 ): string {
-  if (options.length === 0) {
-    return ALL_PENDING_RUN_VALUE;
-  }
-
   if (previousSelection === ALL_PENDING_RUN_VALUE) {
     return ALL_PENDING_RUN_VALUE;
   }
@@ -194,7 +195,7 @@ export function resolveNextRunSelection(
     return previousSelection;
   }
 
-  return resolveRunSelection(options, null);
+  return ALL_PENDING_RUN_VALUE;
 }
 
 export function filterPostsForRunSelection(
@@ -206,7 +207,8 @@ export function filterPostsForRunSelection(
     gate === "gate1"
       ? isGate1Pending
       : gate === "gate2"
-        ? isGate2Pending
+        ? (post: Post) =>
+            isGate2Pending(post) || isApprovedCreativeVisible(post)
         : isInProduction;
   const gated = posts.filter(gateFilter);
 

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 
 import { apiError, apiSuccess } from "@/lib/api/response";
+import { requireAppSession } from "@/lib/api/require-post-access";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { Promotion } from "@/lib/supabase/types";
 import {
@@ -10,10 +11,16 @@ import {
 
 export async function GET(request: NextRequest) {
   try {
-    const companyId = request.nextUrl.searchParams.get("company_id");
+    const access = await requireAppSession();
+    if (!access.ok) {
+      return access.response;
+    }
 
-    if (!companyId) {
-      return apiError("company_id query parameter is required.", 400);
+    const companyId =
+      request.nextUrl.searchParams.get("company_id") ?? access.companyId;
+
+    if (companyId !== access.companyId) {
+      return apiError("Company is not authorised.", 403);
     }
 
     const supabase = createAdminClient();
@@ -37,6 +44,11 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const access = await requireAppSession();
+    if (!access.ok) {
+      return access.response;
+    }
+
     const body: unknown = await request.json();
     const parsed = createPromotionSchema.safeParse(body);
 
@@ -45,6 +57,10 @@ export async function POST(request: NextRequest) {
         parsed.error.issues.map((issue) => issue.message).join(". ") ||
         "Invalid promotion payload.";
       return apiError(message, 400);
+    }
+
+    if (parsed.data.company_id !== access.companyId) {
+      return apiError("Company is not authorised.", 403);
     }
 
     const status = derivePromotionStatus(
@@ -56,7 +72,7 @@ export async function POST(request: NextRequest) {
     const { data, error } = await supabase
       .from("promotions")
       .insert({
-        company_id: parsed.data.company_id,
+        company_id: access.companyId,
         title: parsed.data.title.trim(),
         description: parsed.data.description?.trim() || null,
         discount_type: parsed.data.discount_type ?? null,

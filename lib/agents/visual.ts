@@ -27,8 +27,22 @@ import {
 } from "@/lib/creative/image-providers";
 import { ImageProviderError } from "@/lib/creative/image-providers/types";
 import { formatProviderErrorForLog } from "@/lib/creative/image-providers/sanitize";
+import {
+  claimPostForGeneration,
+  isGenerationClaimToken,
+  makeGenerationClaimToken,
+  releaseGenerationClaim,
+} from "@/lib/agents/generation-claim";
+import {
+  isCarouselProductionEnabled,
+  isVideoProductionEnabled,
+  carouselUnavailableMessage,
+  videoUnavailableMessage,
+} from "@/lib/creative/capabilities";
+import { produceCarouselAdvertisement } from "@/lib/creative/carousel/produce";
 import { produceStillAdvertisement } from "@/lib/creative/produce-still";
 import type { AspectRatio } from "@/lib/creative/types";
+import { classifyProductionError } from "@/lib/production/errors";
 import { parseVisualAudienceProfile } from "@/lib/validations/visual-audience";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { BrandConfig } from "@/lib/supabase/types";
@@ -162,16 +176,34 @@ export async function markPostFailed(
   error: unknown
 ): Promise<void> {
   const admin = createAdminClient();
-  const errorMessage = sanitizeErrorMessage(error);
+  const classified = classifyProductionError(error);
+  const errorMessage = sanitizeErrorMessage(
+    classified.technicalDetail || error
+  );
 
-  await admin
+  const payload = {
+    pipeline_stage: "failed" as const,
+    error_message: errorMessage,
+    error_code: classified.code,
+    updated_at: new Date().toISOString(),
+  };
+
+  const { error: updateError } = await admin
     .from("posts")
-    .update({
-      pipeline_stage: "failed",
-      error_message: errorMessage,
-      updated_at: new Date().toISOString(),
-    })
+    .update(payload)
     .eq("id", postId);
+
+  // error_code column is additive — soft-fallback until migration.
+  if (updateError && /error_code/i.test(updateError.message)) {
+    await admin
+      .from("posts")
+      .update({
+        pipeline_stage: "failed",
+        error_message: errorMessage,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", postId);
+  }
 }
 
 function normalizeContentType(
@@ -347,25 +379,54 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
   }
 
   try {
-    logStep(postId, "updating pipeline stage to producing");
-    const { error: producingError } = await admin
-      .from("posts")
-      .update({
-        pipeline_stage: "producing",
-        // Keep prior error visible until a successful replacement exists.
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", postId);
-
-    if (producingError) {
-      throw new Error(
-        `Post update failed: ${producingError.message}`
-      );
-    }
-
     const isVideo = contentType === "video";
     if (imageOnly && isVideo) {
       throw new Error("Image-only retry is not supported for video posts.");
+    }
+
+    if (isVideo && !isVideoProductionEnabled()) {
+      throw new Error(videoUnavailableMessage());
+    }
+
+    const isCarousel = contentType === "carousel";
+    if (isCarousel && !isCarouselProductionEnabled()) {
+      throw new Error(carouselUnavailableMessage());
+    }
+
+    let claimToken: string | null = null;
+    if (isVideo) {
+      claimToken = makeGenerationClaimToken();
+      const claim = await claimPostForGeneration({
+        postId,
+        companyId,
+        fromStages: ["visual", "failed", "ideation"],
+        claimToken,
+      });
+      if (!claim.claimed) {
+        throw new Error(claim.reason);
+      }
+      logStep(postId, "claimed video generation slot");
+    } else {
+      logStep(postId, "updating pipeline stage to producing");
+      const { data: claimedStill, error: producingError } = await admin
+        .from("posts")
+        .update({
+          pipeline_stage: "producing",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", postId)
+        .in("pipeline_stage", ["visual", "failed", "ideation", "producing"])
+        .select("id")
+        .maybeSingle();
+
+      if (producingError) {
+        throw new Error(`Post update failed: ${producingError.message}`);
+      }
+      if (!claimedStill) {
+        throw new Error(
+          "Could not claim still production — another request may already be in progress."
+        );
+      }
     }
 
     let visualPrompt: string;
@@ -411,42 +472,60 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
 
     if (contentType === "video") {
       logStep(postId, "starting video generation with veo");
-      const { operationId } = await generateVideoFromPrompt({
-        prompt: visualPrompt,
-      });
+      try {
+        const { operationId } = await generateVideoFromPrompt({
+          prompt: visualPrompt,
+        });
 
-      if (!operationId || typeof operationId !== "string" || !operationId.trim()) {
-        throw new Error("Veo submission returned no operation id");
+        if (!operationId || typeof operationId !== "string" || !operationId.trim()) {
+          throw new Error("Veo submission returned no operation id");
+        }
+
+        const persistQuery = admin
+          .from("posts")
+          .update({
+            video_operation_id: operationId,
+            visual_prompt: visualPrompt,
+            media_provider: "veo",
+            pipeline_stage: "producing",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", postId);
+
+        const { data: persisted, error: videoStartError } = claimToken
+          ? await persistQuery
+              .eq("video_operation_id", claimToken)
+              .select("video_operation_id")
+              .single()
+          : await persistQuery.select("video_operation_id").single();
+
+        if (
+          videoStartError ||
+          !persisted ||
+          persisted.video_operation_id !== operationId
+        ) {
+          throw new Error(
+            `Failed to persist video_operation_id for post ${postId}`
+          );
+        }
+
+        logStep(postId, "video generation started, awaiting poll");
+        return;
+      } catch (videoError) {
+        if (claimToken) {
+          await releaseGenerationClaim({
+            postId,
+            claimToken,
+            pipelineStage: "failed",
+            errorMessage:
+              videoError instanceof Error
+                ? videoError.message.slice(0, 500)
+                : "Video generation failed.",
+          });
+        }
+        throw videoError;
       }
-
-      const { data: persisted, error: videoStartError } = await admin
-        .from("posts")
-        .update({
-          video_operation_id: operationId,
-          visual_prompt: visualPrompt,
-          media_provider: "veo",
-          pipeline_stage: "producing",
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", postId)
-        .select("video_operation_id")
-        .single();
-
-      if (
-        videoStartError ||
-        !persisted ||
-        persisted.video_operation_id !== operationId
-      ) {
-        throw new Error(
-          `Failed to persist video_operation_id for post ${postId}`
-        );
-      }
-
-      logStep(postId, "video generation started, awaiting poll");
-      return;
     }
-
-    logStep(postId, "producing still advertisement");
 
     // Persist prompt before production so interrupted runs still record it.
     await admin
@@ -472,6 +551,27 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
       .select("name")
       .eq("id", companyId)
       .maybeSingle();
+
+    if (isCarousel) {
+      logStep(postId, "producing multi-slide carousel advertisement");
+      const carousel = await produceCarouselAdvertisement({
+        postId,
+        companyId,
+        concept: postRow.concept || concept,
+        brandName: companyRow?.name ?? "Tropical Battery",
+        primaryColor: brandConfig.primary_color ?? undefined,
+      });
+      for (const warning of carousel.slidesTableUsed
+        ? []
+        : ["carousel_slides table unavailable — document + cover image persisted only"]) {
+        console.warn(`[produceVisual] ${postId} -- ${warning}`);
+      }
+      await checkRunGate2Notification(postId);
+      logStep(postId, "carousel completed");
+      return;
+    }
+
+    logStep(postId, "producing still advertisement");
 
     const still = await produceStillAdvertisement({
       postId,
@@ -626,12 +726,17 @@ export async function pollVideoCompletion(postId: string): Promise<void> {
     return;
   }
 
-  if (!post.video_operation_id) {
+  if (!post.video_operation_id || isGenerationClaimToken(post.video_operation_id)) {
     if (!isPastVideoKickoffGrace(post)) {
       return;
     }
 
-    await markPostFailed(postId, VIDEO_NEVER_SUBMITTED_MESSAGE);
+    await markPostFailed(
+      postId,
+      isGenerationClaimToken(post.video_operation_id)
+        ? "Video generation claim expired before a provider operation id was persisted (possible timeout). Explicit retry required."
+        : VIDEO_NEVER_SUBMITTED_MESSAGE
+    );
     return;
   }
 

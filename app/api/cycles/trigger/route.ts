@@ -1,9 +1,10 @@
+import { isDemoMode, demoAutomationPausedMessage } from "@/lib/api/demo-mode";
 import { apiError, apiSuccess } from "@/lib/api/response";
+import { requireAppSession } from "@/lib/api/require-post-access";
 import {
   advanceRun,
   createWeeklyRun,
 } from "@/lib/agents/run-processor";
-import { getSingleCompanyId } from "@/lib/config/single-company";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 /** Hobby ceiling is 60s (legacy Hobby default is ~10s without this). */
@@ -11,6 +12,18 @@ export const maxDuration = 60;
 
 export async function POST(request: Request) {
   try {
+    const access = await requireAppSession();
+    if (!access.ok) {
+      return access.response;
+    }
+
+    if (isDemoMode()) {
+      return apiError(
+        `Cannot trigger content runs in demo mode. ${demoAutomationPausedMessage()}`,
+        403
+      );
+    }
+
     // Drain body if present; single-client mode ignores company_id from callers.
     try {
       await request.json();
@@ -18,7 +31,7 @@ export async function POST(request: Request) {
       // empty body is fine
     }
 
-    const companyId = getSingleCompanyId();
+    const companyId = access.companyId;
     const supabase = createAdminClient();
 
     const { data: company, error: companyError } = await supabase

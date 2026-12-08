@@ -1,20 +1,26 @@
 import { NextRequest } from "next/server";
 
 import { apiError, apiSuccess } from "@/lib/api/response";
+import { requireAppSession } from "@/lib/api/require-post-access";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { PostInsert } from "@/lib/supabase/types";
 
 export async function GET(request: NextRequest) {
   try {
+    const access = await requireAppSession();
+    if (!access.ok) {
+      return access.response;
+    }
+
     const { searchParams } = request.nextUrl;
-    const companyId = searchParams.get("company_id");
+    const companyId = searchParams.get("company_id") ?? access.companyId;
     const gate1Status = searchParams.get("gate1_status");
     const gate2Status = searchParams.get("gate2_status");
     const pipelineStage = searchParams.get("pipeline_stage");
     const runId = searchParams.get("runId");
 
-    if (!companyId) {
-      return apiError("company_id query parameter is required.", 400);
+    if (companyId !== access.companyId) {
+      return apiError("Company is not authorised.", 403);
     }
 
     const supabase = createAdminClient();
@@ -74,20 +80,26 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const access = await requireAppSession();
+    if (!access.ok) {
+      return access.response;
+    }
+
     const body = (await request.json()) as Partial<PostInsert>;
 
-    if (!body.company_id || !body.platform || !body.content_type) {
-      return apiError(
-        "company_id, platform, and content_type are required.",
-        400
-      );
+    if (!body.platform || !body.content_type) {
+      return apiError("platform and content_type are required.", 400);
+    }
+
+    if (body.company_id && body.company_id !== access.companyId) {
+      return apiError("Company is not authorised.", 403);
     }
 
     const supabase = createAdminClient();
     const { data, error } = await supabase
       .from("posts")
       .insert({
-        company_id: body.company_id,
+        company_id: access.companyId,
         platform: body.platform,
         content_type: body.content_type,
         concept: body.concept ?? null,
@@ -100,6 +112,7 @@ export async function POST(request: NextRequest) {
         gate1_status: body.gate1_status ?? "pending",
         gate2_status: body.gate2_status ?? "pending",
         pipeline_stage: body.pipeline_stage ?? "ideation",
+        run_id: body.run_id ?? null,
       })
       .select("*")
       .single();
@@ -108,7 +121,7 @@ export async function POST(request: NextRequest) {
       return apiError(error?.message ?? "Failed to create post.", 500);
     }
 
-    return apiSuccess(data, 201);
+    return apiSuccess(data);
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Failed to create post.";
