@@ -48,5 +48,14 @@ Existing branding compose is synchronous and can exceed Vercel `maxDuration` (Ho
 4. Move branding/poll off the request path.
 5. No new subscriptions or providers without approval.
 
+## Local prototype (2026-12-08)
+Three silent 9:16 H.264 samples rendered locally with `ffmpeg-static` + Sharp — **no paid APIs**:
+- `reports/phase3-acceptance/video/01-product-showcase.mp4` (~12.8s)
+- `reports/phase3-acceptance/video/02-lifestyle-reel.mp4` (~13.4s)
+- `reports/phase3-acceptance/video/03-educational-ad.mp4` (~12.8s)
+
+Metrics + Vercel fit: `reports/phase3-acceptance/video/metrics.json`  
+Binary ~79 MB; encode ~6–7s per clip; production flag remains disabled.
+
 ## API costs this phase
-**$0** — investigation and code gates only; no generation calls.
+**$0** — investigation, gates, and local FFmpeg prototype only; no chargeable generation calls.

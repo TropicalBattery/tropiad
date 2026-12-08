@@ -1,0 +1,142 @@
+{
+  "generatedAt": "2026-12-08T18:14:47.338Z",
+  "paidGeneration": false,
+  "providersCalled": [],
+  "creativeVideoEnabled": false,
+  "note": "Production video generation remains disabled (CREATIVE_VIDEO_ENABLED default false).",
+  "ffmpegBinary": {
+    "path": "C:\\Users\\dwalters\\Downloads\\tropiAd\\node_modules\\ffmpeg-static\\ffmpeg.exe",
+    "bytes": 82797568,
+    "mb": 78.96,
+    "package": "ffmpeg-static (devDependency, local prototype only)",
+    "platformInstalled": "win32-x64"
+  },
+  "host": {
+    "platform": "win32",
+    "arch": "x64",
+    "node": "v20.18.0",
+    "cpus": 12,
+    "totalMemMb": 16069,
+    "observedFfmpegPeakRssMb": null
+  },
+  "outputSpec": {
+    "aspect": "9:16",
+    "width": 720,
+    "height": 1280,
+    "targetDuration": "10-15s",
+    "codec": "libx264 veryfast crf22",
+    "audio": "none (prototype — silent)",
+    "motion": "overscale crop pan/zoom + xfade (fade/slideleft)"
+  },
+  "licensing": {
+    "ffmpeg": "ffmpeg-static redistributes an FFmpeg binary; typically LGPL. Review ffmpeg.exe.LICENSE before production redistribution.",
+    "h264": "H.264 bitstream patent considerations may apply for commercial distribution depending on jurisdiction.",
+    "assets": "Existing Tropical Battery approved product photos and previously generated marketing stills already on disk.",
+    "brand": "Official public/tbc-logo.png + colours #C8102E / #F5A000 / #111111"
+  },
+  "vercelEvaluation": {
+    "hobbyMemoryGb": 2,
+    "hobbyMaxDurationSec": 300,
+    "functionBundleLimitMbUncompressed": 250,
+    "requestBodyLimitMb": 4.5,
+    "tmpLimitMb": 500,
+    "binaryFootprintMb": 78.96,
+    "linuxBinaryRequired": true,
+    "windowsPrototypeNote": "This run used the Windows ffmpeg-static binary. Deploy would need a Linux install/CI build so the Linux binary is traced into the function.",
+    "fitsBundleBudget": "Yes if the rest of the serverless trace stays lean (~79 MB binary leaves headroom under 250 MB).",
+    "durationFit": "Local encodes completed well under Hobby 300s for ~12s clips with this faster crop-pan pipeline. Still prefer durable async jobs for production reliability.",
+    "memoryFit": "Observed FFmpeg RSS should stay under Hobby 2 GB for 720p short clips; monitor under load.",
+    "architectureRecommendation": "Keep CREATIVE_VIDEO_ENABLED=false until quality accepted. Preferred deploy path: (1) local/offline worker or (2) dedicated Vercel route with ffmpeg-static + serverExternalPackages + outputFileTracingIncludes, assets from storage URLs, async poll for completion. Do not use Creatomate/Veo/Omni for this path.",
+    "risks": [
+      "Platform-specific ffmpeg-static binary (win vs linux)",
+      "Never pass media through the 4.5 MB request body",
+      "xfade + many inputs increases encode time — keep clips short",
+      "Silent prototype needs licensed/owned audio before customer-facing use"
+    ]
+  },
+  "wallClockMs": 72035,
+  "videos": [
+    {
+      "id": "01-product-showcase",
+      "title": "Authentic product showcase",
+      "description": "Tropical Battery product photography with branded title/CTA cards.",
+      "output": "reports/phase3-acceptance/video/01-product-showcase.mp4",
+      "durationSeconds": 12.75,
+      "fileBytes": 861996,
+      "fileKb": 841.8,
+      "renderMs": 6511,
+      "nodeRssMb": 92.9,
+      "resolution": "720x1280",
+      "fps": 30,
+      "format": "mp4/h264",
+      "sources": [
+        "reports/phase2-final/battery_spotlight_9x16.jpg",
+        "reports/phase2-final/battery_light_studio_1x1.jpg",
+        "reports/phase2-final/dot4_retail_1x1.jpg",
+        "reports/phase2-refinement/battery_dark_premium_1x1.jpg"
+      ],
+      "headlines": [
+        "Built for Jamaican roads",
+        "Sealed. Reliable. Ready.",
+        "Economy Line strength",
+        "Stronger for longer",
+        "Visit Tropical Battery"
+      ]
+    },
+    {
+      "id": "02-lifestyle-reel",
+      "title": "Lifestyle marketing reel",
+      "description": "Existing Cloudflare / composition lifestyle stills — no new generation.",
+      "output": "reports/phase3-acceptance/video/02-lifestyle-reel.mp4",
+      "durationSeconds": 13.4,
+      "fileBytes": 998122,
+      "fileKb": 974.7,
+      "renderMs": 6852,
+      "nodeRssMb": 94.7,
+      "resolution": "720x1280",
+      "fps": 30,
+      "format": "mp4/h264",
+      "sources": [
+        "reports/phase2-validation-uat/quality/christmas-simplified-after.jpg",
+        "reports/phase2-validation-uat/quality/photography-led-no-cta-after.jpg",
+        "reports/phase2-validation-uat/quality/salt-air-readable-after.jpg",
+        "reports/phase2-refinement/lifestyle_awareness_1x1.jpg",
+        "reports/phase2-final/seasonal_1x1.jpg"
+      ],
+      "headlines": [
+        "Drive with confidence",
+        "Holiday-ready power",
+        "Photography-led stories",
+        "Coastal salt-air care",
+        "Power your next trip"
+      ]
+    },
+    {
+      "id": "03-educational-ad",
+      "title": "Animated educational advertisement",
+      "description": "Educational infographics and maintenance creatives with headline motion.",
+      "output": "reports/phase3-acceptance/video/03-educational-ad.mp4",
+      "durationSeconds": 12.75,
+      "fileBytes": 765021,
+      "fileKb": 747.1,
+      "renderMs": 6162,
+      "nodeRssMb": 112.8,
+      "resolution": "720x1280",
+      "fps": 30,
+      "format": "mp4/h264",
+      "sources": [
+        "reports/phase2-final/edu_maintenance_1x1.jpg",
+        "reports/phase2-validation-uat/quality/short-trip-infographic-after.jpg",
+        "reports/phase2-final/edu_icons_1x1.jpg",
+        "reports/phase2-final/tech_highlight_4x5.jpg"
+      ],
+      "headlines": [
+        "Battery care basics",
+        "Short trips drain power",
+        "Check terminals often",
+        "Know the warning signs",
+        "Ask our experts"
+      ]
+    }
+  ]
+}
