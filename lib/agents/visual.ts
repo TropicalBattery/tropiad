@@ -9,10 +9,8 @@
 //
 // Requires Supabase storage bucket: post-media (public read recommended)
 
-import Replicate from "replicate";
-
 import {
-  estimateFluxCost,
+  estimateCompositionCost,
   logCostEvent,
 } from "@/lib/agents/cost-tracking";
 import type { MediaProvider, ProduceVisualParams } from "@/lib/agents/types";
@@ -22,21 +20,21 @@ import {
 } from "@/lib/agents/video";
 import { writeVisualPrompt, writeVideoPrompt } from "@/lib/agents/visual-prompt";
 import { checkRunGate2Notification } from "@/lib/email/templates";
+import { parseCreativeBrief } from "@/lib/creative/brief";
+import {
+  generateFreeformAiImage,
+  generatePremiumReferenceAiImage,
+} from "@/lib/creative/image-providers";
+import { ImageProviderError } from "@/lib/creative/image-providers/types";
+import { formatProviderErrorForLog } from "@/lib/creative/image-providers/sanitize";
+import { produceStillAdvertisement } from "@/lib/creative/produce-still";
+import type { AspectRatio } from "@/lib/creative/types";
 import { parseVisualAudienceProfile } from "@/lib/validations/visual-audience";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { BrandConfig } from "@/lib/supabase/types";
 import { composeVideo } from "@/lib/agents/video-composer";
 
-const FLUX_SCHNELL = "black-forest-labs/flux-schnell";
-const FLUX_KONTEXT = "black-forest-labs/flux-kontext-pro";
 const POST_MEDIA_BUCKET = "post-media";
-
-/**
- * Stay under Hobby maxDuration=60 so we return a clean timeout instead of a
- * Vercel kill. On Pro, maxDuration can go to 300 and this wait can be raised.
- */
-const IMAGE_POLL_INTERVAL_MS = 2000;
-const IMAGE_POLL_MAX_WAIT_MS = 50 * 1000;
 
 type GenerateImageParams = {
   prompt: string;
@@ -44,11 +42,14 @@ type GenerateImageParams = {
   postId: string;
   runId?: string | null;
   featuredProductUrl?: string;
-};
-
-type FileOutputLike = {
-  url?: () => URL | string;
-  [Symbol.asyncIterator]?: () => AsyncIterator<Uint8Array>;
+  /**
+   * Premium Kontext path — must be explicitly enabled.
+   * Presence of a product photo alone must not enable this.
+   */
+  usePremiumReference?: boolean;
+  aspectRatio?: AspectRatio;
+  /** When true, consume Live UAT Cloudflare/Replicate budgets. */
+  liveUatBudget?: boolean;
 };
 
 function logStep(postId: string, step: string): void {
@@ -56,354 +57,98 @@ function logStep(postId: string, step: string): void {
 }
 
 function sanitizeErrorMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
+  const raw =
+    error instanceof ImageProviderError
+      ? `${error.message} [code=${error.code}; http=${error.httpStatus ?? "n/a"}; requestId=${error.requestId ?? "n/a"}]`
+      : error instanceof Error
+        ? error.message
+        : String(error);
   const withoutSecrets = raw
     .replace(/Bearer\s+\S+/gi, "[redacted]")
     .replace(/r8_[A-Za-z0-9]+/g, "[redacted]")
+    .replace(/cfut_[A-Za-z0-9_-]+/g, "[redacted]")
     .replace(/REPLICATE_API_KEY=\S+/gi, "[redacted]")
+    .replace(/CLOUDFLARE_API_TOKEN=\S+/gi, "[redacted]")
     .replace(/AIza[A-Za-z0-9_-]+/g, "[redacted]")
     .replace(/GOOGLE_AI_API_KEY=\S+/gi, "[redacted]");
   return withoutSecrets.slice(0, 500);
 }
 
-function describeUnknown(value: unknown): string {
-  try {
-    return JSON.stringify(value).slice(0, 500);
-  } catch {
-    return String(value);
-  }
-}
-
-function isHttpUrl(value: string): boolean {
-  return value.startsWith("http://") || value.startsWith("https://");
-}
-
-async function readStreamToBuffer(
-  stream: AsyncIterable<Uint8Array>
-): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-
-  for await (const chunk of stream) {
-    chunks.push(Buffer.from(chunk));
-  }
-
-  if (chunks.length === 0) {
-    throw new Error("Image download failed: provider stream was empty.");
-  }
-
-  return Buffer.concat(chunks);
-}
-
-async function downloadImageBuffer(sourceUrl: string): Promise<Buffer> {
-  let imageResponse: Response;
-
-  try {
-    imageResponse = await fetch(sourceUrl);
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Network request failed";
-    throw new Error(`Image download failed: ${message}`);
-  }
-
-  if (!imageResponse.ok) {
-    throw new Error(
-      `Image download failed: provider returned status ${imageResponse.status}.`
-    );
-  }
-
-  const imageBuffer = await imageResponse.arrayBuffer();
-  if (imageBuffer.byteLength === 0) {
-    throw new Error("Image download failed: downloaded file was empty.");
-  }
-
-  return Buffer.from(imageBuffer);
-}
-
-function isJpegBuffer(buffer: Buffer): boolean {
-  return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-}
-
-async function convertImageToJpeg(buffer: Buffer): Promise<Buffer> {
-  // Replicate is asked for output_format jpg — skip native sharp when already JPEG
-  // so Vercel approve/production does not require libvips for the happy path.
-  if (isJpegBuffer(buffer)) {
-    return buffer;
-  }
-
-  const { default: sharp } = await import("sharp");
-  return sharp(buffer).jpeg({ quality: 90 }).toBuffer();
-}
-
-async function resolveProviderImage(
-  output: unknown
-): Promise<{ url?: string; buffer?: Buffer }> {
-  if (typeof output === "string" && isHttpUrl(output)) {
-    return { url: output };
-  }
-
-  if (Array.isArray(output)) {
-    for (const item of output) {
-      const resolved = await resolveProviderImage(item);
-      if (resolved.url || resolved.buffer) {
-        return resolved;
-      }
-    }
-  }
-
-  if (output && typeof output === "object") {
-    const fileOutput = output as FileOutputLike;
-
-    if (typeof fileOutput.url === "function") {
-      const urlValue = fileOutput.url();
-      const url = typeof urlValue === "string" ? urlValue : String(urlValue);
-
-      if (isHttpUrl(url)) {
-        return { url };
-      }
-    }
-
-    if (typeof fileOutput[Symbol.asyncIterator] === "function") {
-      const buffer = await readStreamToBuffer(
-        fileOutput as AsyncIterable<Uint8Array>
-      );
-      return { buffer };
-    }
-  }
-
-  throw new Error(
-    `Image provider response invalid: ${describeUnknown(output)}`
-  );
-}
-
-function getReplicateClient(): Replicate {
-  const apiKey = process.env.REPLICATE_API_KEY;
-  if (!apiKey) {
-    throw new Error("Missing REPLICATE_API_KEY.");
-  }
-
-  return new Replicate({
-    auth: apiKey,
-    useFileOutput: false,
-  });
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-type ReplicatePredictionStatus =
-  | "starting"
-  | "processing"
-  | "succeeded"
-  | "failed"
-  | "canceled"
-  | "aborted";
-
-type ReplicatePrediction = {
-  id: string;
-  status: ReplicatePredictionStatus | string;
-  output?: unknown;
-  error?: unknown;
-};
-
-function formatReplicateError(error: unknown): string {
-  if (typeof error === "string" && error.trim() !== "") {
-    return error;
-  }
-  if (error instanceof Error && error.message.trim() !== "") {
-    return error.message;
-  }
-  const described = describeUnknown(error);
-  return described === "null" || described === "undefined"
-    ? "unknown error"
-    : described;
-}
-
-/**
- * Create a Replicate prediction and poll until it completes. Never returns
- * a still-processing (null) output — throws a clear timeout/failure instead.
- */
-async function createAndPollImagePrediction(
-  replicate: Replicate,
-  model: typeof FLUX_SCHNELL | typeof FLUX_KONTEXT,
-  input: Record<string, unknown>
-): Promise<unknown> {
-  let prediction: ReplicatePrediction;
-  try {
-    prediction = (await replicate.predictions.create({
-      model,
-      input,
-    })) as ReplicatePrediction;
-  } catch (err: unknown) {
-    console.error("[replicate] create error:", JSON.stringify(err, null, 2));
-    throw new Error(`Image provider call failed: ${String(err)}`);
-  }
-
-  if (!prediction?.id) {
-    throw new Error("Replicate prediction failed: missing prediction id.");
-  }
-
-  const deadline = Date.now() + IMAGE_POLL_MAX_WAIT_MS;
-  console.log(
-    `[replicate] prediction ${prediction.id} status: ${prediction.status}`
-  );
-
-  while (
-    prediction.status === "starting" ||
-    prediction.status === "processing"
-  ) {
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `Replicate image timed out (still ${prediction.status} after ${IMAGE_POLL_MAX_WAIT_MS / 1000}s)`
-      );
-    }
-
-    await delay(IMAGE_POLL_INTERVAL_MS);
-
-    try {
-      prediction = (await replicate.predictions.get(
-        prediction.id
-      )) as ReplicatePrediction;
-    } catch (err: unknown) {
-      console.error("[replicate] poll error:", JSON.stringify(err, null, 2));
-      throw new Error(`Image provider poll failed: ${String(err)}`);
-    }
-
-    console.log(
-      `[replicate] prediction ${prediction.id} status: ${prediction.status}`
-    );
-  }
-
-  if (prediction.status === "failed" || prediction.status === "canceled" || prediction.status === "aborted") {
-    throw new Error(
-      `Replicate prediction failed: ${formatReplicateError(prediction.error)}`
-    );
-  }
-
-  if (prediction.status !== "succeeded") {
-    throw new Error(
-      `Replicate prediction ended with unexpected status '${prediction.status}'.`
-    );
-  }
-
-  if (prediction.output === null || prediction.output === undefined) {
-    throw new Error(
-      "Replicate prediction succeeded but output was empty."
-    );
-  }
-
-  console.log("[replicate] output:", prediction.output);
-  return prediction.output;
+function mediaProviderFromResult(
+  provider: "cloudflare" | "replicate" | "replicate-kontext"
+): MediaProvider {
+  if (provider === "cloudflare") return "cloudflare-flux-schnell";
+  if (provider === "replicate-kontext") return "flux-kontext";
+  return "flux-schnell";
 }
 
 export async function generateImageFromPrompt(
   params: GenerateImageParams
 ): Promise<{ imageUrl: string; mediaProvider: MediaProvider }> {
-  const { prompt, companyId, postId, runId, featuredProductUrl } = params;
-
-  let output: unknown;
-  try {
-    const replicate = getReplicateClient();
-
-    if (featuredProductUrl) {
-      console.log(
-        `[generateImage] ${postId} -- using Flux Kontext with product reference`
-      );
-      output = await createAndPollImagePrediction(replicate, FLUX_KONTEXT, {
-        prompt,
-        input_image: featuredProductUrl,
-        aspect_ratio: "1:1",
-        output_format: "jpg",
-        output_quality: 90,
-      });
-    } else {
-      output = await createAndPollImagePrediction(replicate, FLUX_SCHNELL, {
-        prompt,
-        aspect_ratio: "1:1",
-        output_format: "jpg",
-        output_quality: 90,
-      });
-    }
-  } catch (err: unknown) {
-    if (
-      err instanceof Error &&
-      (err.message.startsWith("Image provider") ||
-        err.message.startsWith("Replicate "))
-    ) {
-      throw err;
-    }
-    console.error("[replicate] full error:", JSON.stringify(err, null, 2));
-    throw new Error(`Image provider call failed: ${String(err)}`);
-  }
-
-  let sourceBuffer: Buffer;
-  try {
-    const resolved = await resolveProviderImage(output);
-    if (resolved.buffer) {
-      sourceBuffer = resolved.buffer;
-    } else if (resolved.url) {
-      sourceBuffer = await downloadImageBuffer(resolved.url);
-    } else {
-      throw new Error(
-        `Image provider response invalid: ${describeUnknown(output)}`
-      );
-    }
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith("Image")) {
-      throw error;
-    }
-    const message =
-      error instanceof Error ? error.message : "Unable to read provider output";
-    throw new Error(`Image download failed: ${message}`);
-  }
-
-  let jpegBuffer: Buffer;
-  try {
-    jpegBuffer = await convertImageToJpeg(sourceBuffer);
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "JPEG conversion failed";
-    throw new Error(`Image conversion failed: ${message}`);
-  }
-
-  const admin = createAdminClient();
-  const storagePath = `${companyId}/${postId}/image-${Date.now()}.jpg`;
-
-  const { error: uploadError } = await admin.storage
-    .from(POST_MEDIA_BUCKET)
-    .upload(storagePath, jpegBuffer, {
-      contentType: "image/jpeg",
-      upsert: true,
-    });
-
-  if (uploadError) {
-    throw new Error(`Image upload failed: ${uploadError.message}`);
-  }
-
   const {
-    data: { publicUrl },
-  } = admin.storage.from(POST_MEDIA_BUCKET).getPublicUrl(storagePath);
-
-  if (!publicUrl) {
-    throw new Error("Image upload failed: could not resolve public URL.");
-  }
-
-  await logCostEvent({
+    prompt,
     companyId,
-    runId: runId ?? null,
     postId,
-    provider: "flux",
-    model: "flux-schnell",
-    stepName: "image_generation",
-    estimatedCostUsd: estimateFluxCost(),
-  });
+    runId,
+    featuredProductUrl,
+    usePremiumReference = false,
+    aspectRatio = "1:1",
+    liveUatBudget = false,
+  } = params;
 
-  return {
-    imageUrl: publicUrl,
-    mediaProvider: "flux",
-  };
+  try {
+    const generated = usePremiumReference
+      ? await generatePremiumReferenceAiImage({
+          prompt,
+          companyId,
+          postId,
+          runId,
+          aspectRatio,
+          liveUat: liveUatBudget,
+          inputImageUrl: featuredProductUrl ?? "",
+        })
+      : await generateFreeformAiImage({
+          prompt,
+          companyId,
+          postId,
+          runId,
+          aspectRatio,
+          liveUat: liveUatBudget,
+        });
+
+    const admin = createAdminClient();
+    const storagePath = `${companyId}/${postId}/ai-plate-${Date.now()}.jpg`;
+    const { error: uploadError } = await admin.storage
+      .from(POST_MEDIA_BUCKET)
+      .upload(storagePath, generated.imageBuffer, {
+        contentType: generated.mimeType || "image/jpeg",
+        upsert: true,
+      });
+    if (uploadError) {
+      throw new Error(`Image upload failed: ${uploadError.message}`);
+    }
+    const {
+      data: { publicUrl },
+    } = admin.storage.from(POST_MEDIA_BUCKET).getPublicUrl(storagePath);
+    if (!publicUrl) {
+      throw new Error("Image upload failed: could not resolve public URL.");
+    }
+
+    console.log(
+      `[generateImage] ${postId} -- ${generated.provider} ok in ${generated.durationMs}ms requestId=${generated.requestId ?? "n/a"}`
+    );
+
+    return {
+      imageUrl: publicUrl,
+      mediaProvider: mediaProviderFromResult(generated.provider),
+    };
+  } catch (error) {
+    console.error(
+      "[generateImage] provider failure:",
+      formatProviderErrorForLog(error)
+    );
+    throw error;
+  }
 }
 
 /** Grace period before treating a producing post with no operation id as stranded. */
@@ -528,27 +273,72 @@ async function finalizeVideoWithCreatomate(
 }
 
 export async function produceVisual(params: ProduceVisualParams): Promise<void> {
-  const { postId, companyId, concept, contentType, brandConfig, context } =
-    params;
+  const {
+    postId,
+    companyId,
+    concept,
+    contentType,
+    brandConfig,
+    context,
+    imageOnly = false,
+  } = params;
   const admin = createAdminClient();
 
-  logStep(postId, `starting for company ${companyId}`);
+  logStep(
+    postId,
+    `starting for company ${companyId}${imageOnly ? " (image-only, no Claude)" : ""}`
+  );
 
   const { data: post, error: postError } = await admin
     .from("posts")
     .select(
-      "id, company_id, pipeline_stage, image_url, video_url, suggested_time_tag, featured_product_id, voice_over_script"
+      "id, company_id, pipeline_stage, image_url, video_url, suggested_time_tag, featured_product_id, voice_over_script, content_category, concept, creative_brief, production_mode, creative_style, aspect_ratio, visual_prompt, caption"
     )
     .eq("id", postId)
     .single();
 
-  if (postError || !post) {
-    throw new Error(postError?.message ?? `Post ${postId} not found.`);
+  // Phase 2 columns may be absent until the additive migration is applied.
+  const postLegacyFallback =
+    postError && /creative_brief|production_mode|creative_style|aspect_ratio/i.test(postError.message)
+      ? await admin
+          .from("posts")
+          .select(
+            "id, company_id, pipeline_stage, image_url, video_url, suggested_time_tag, featured_product_id, voice_over_script, content_category, concept"
+          )
+          .eq("id", postId)
+          .single()
+      : null;
+
+  const resolvedPost = postLegacyFallback?.data ?? post;
+  const resolvedPostError = postLegacyFallback ? postLegacyFallback.error : postError;
+
+  if (resolvedPostError || !resolvedPost) {
+    throw new Error(resolvedPostError?.message ?? `Post ${postId} not found.`);
   }
 
+  const postRow = resolvedPost as {
+    id: string;
+    company_id: string;
+    pipeline_stage: string;
+    image_url: string | null;
+    video_url: string | null;
+    suggested_time_tag: string | null;
+    featured_product_id: string | null;
+    voice_over_script: string | null;
+    content_category?: string | null;
+    concept?: string | null;
+    creative_brief?: unknown;
+    production_mode?: string | null;
+    creative_style?: string | null;
+    aspect_ratio?: string | null;
+    visual_prompt?: string | null;
+    caption?: string | null;
+  };
+
   if (
-    post.pipeline_stage === "ready" &&
-    (post.image_url || post.video_url)
+    !imageOnly &&
+    postRow.pipeline_stage === "ready" &&
+    (postRow.image_url || postRow.video_url)
   ) {
     console.log(
       `[produceVisual] ${postId} - Visual already produced, skipping`
@@ -562,7 +352,7 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
       .from("posts")
       .update({
         pipeline_stage: "producing",
-        error_message: null,
+        // Keep prior error visible until a successful replacement exists.
         updated_at: new Date().toISOString(),
       })
       .eq("id", postId);
@@ -573,27 +363,46 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
       );
     }
 
-    logStep(postId, "writing prompt");
     const isVideo = contentType === "video";
-    const demographic =
-      parseVisualAudienceProfile(brandConfig.visual_audience_profile)
-        ?.demographic ?? "local";
+    if (imageOnly && isVideo) {
+      throw new Error("Image-only retry is not supported for video posts.");
+    }
 
-    const visualPrompt = isVideo
-      ? await writeVideoPrompt({
-          concept,
-          contentType,
-          brandConfig,
-          context: post.suggested_time_tag ?? undefined,
-          demographic,
-          voiceOverScript: post.voice_over_script ?? null,
-        })
-      : await writeVisualPrompt({
-          concept,
-          contentType,
-          brandConfig,
-          context,
-        });
+    let visualPrompt: string;
+    if (imageOnly) {
+      visualPrompt = (postRow.visual_prompt ?? "").trim();
+      if (!visualPrompt) {
+        throw new Error(
+          "Image-only retry requires an existing visual_prompt; refusing Claude regeneration."
+        );
+      }
+      logStep(postId, "reusing existing visual prompt (no Claude)");
+    } else {
+      logStep(postId, "writing prompt");
+      const demographic =
+        parseVisualAudienceProfile(brandConfig.visual_audience_profile)
+          ?.demographic ?? "local";
+
+      visualPrompt = isVideo
+        ? await writeVideoPrompt({
+            concept,
+            contentType,
+            brandConfig,
+            context: postRow.suggested_time_tag ?? undefined,
+            demographic,
+            voiceOverScript: postRow.voice_over_script ?? null,
+          })
+        : await writeVisualPrompt({
+            concept,
+            contentType,
+            brandConfig,
+            context: context ?? {
+              companyId,
+              postId,
+              runId: undefined,
+            },
+          });
+    }
 
     console.log(
       `[produceVisual] ${postId} - ${isVideo ? "video" : "image"} prompt:`,
@@ -614,6 +423,8 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
         .from("posts")
         .update({
           video_operation_id: operationId,
+          visual_prompt: visualPrompt,
+          media_provider: "veo",
           pipeline_stage: "producing",
           updated_at: new Date().toISOString(),
         })
@@ -635,43 +446,153 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
       return;
     }
 
-    logStep(postId, "generating image with flux");
+    logStep(postId, "producing still advertisement");
 
-    let featuredProductUrl: string | undefined;
-
-    if (post.featured_product_id) {
-      const { data: product } = await admin
-        .from("product_photos")
-        .select("photo_url, name")
-        .eq("id", post.featured_product_id)
-        .maybeSingle();
-
-      if (product?.photo_url) {
-        featuredProductUrl = product.photo_url;
-        console.log(
-          `[produceVisual] ${postId} -- featuring product: ${product.name}`
-        );
-      }
-    }
-
-    const { imageUrl } = await generateImageFromPrompt({
-      prompt: visualPrompt,
-      companyId,
-      postId,
-      runId: context?.runId ?? null,
-      featuredProductUrl,
-    });
-
-    logStep(postId, "marking post ready");
-    const { error: readyError } = await admin
+    // Persist prompt before production so interrupted runs still record it.
+    await admin
       .from("posts")
       .update({
-        image_url: imageUrl,
-        pipeline_stage: "ready",
-        error_message: null,
+        visual_prompt: visualPrompt,
         updated_at: new Date().toISOString(),
       })
       .eq("id", postId);
+
+    const creativeBrief =
+      parseCreativeBrief(postRow.creative_brief) ??
+      (postRow.production_mode || postRow.creative_style || postRow.aspect_ratio
+        ? parseCreativeBrief({
+            production_mode: postRow.production_mode,
+            creative_style: postRow.creative_style,
+            aspect_ratio: postRow.aspect_ratio,
+          })
+        : null);
+
+    const { data: companyRow } = await admin
+      .from("companies")
+      .select("name")
+      .eq("id", companyId)
+      .maybeSingle();
+
+    const still = await produceStillAdvertisement({
+      postId,
+      companyId,
+      concept: postRow.concept || concept,
+      contentCategory: postRow.content_category,
+      brandConfig,
+      companyName: companyRow?.name ?? null,
+      creativeBrief,
+      featuredProductId: postRow.featured_product_id,
+      runId: context?.runId ?? null,
+      visualPrompt,
+      generateFreeform: async ({ prompt, aspectRatio }) => {
+        const { isLiveUatConcept } = await import("@/lib/live-uat/isolation");
+        const generated = await generateImageFromPrompt({
+          prompt,
+          companyId,
+          postId,
+          runId: context?.runId ?? null,
+          aspectRatio,
+          usePremiumReference: false,
+          liveUatBudget: isLiveUatConcept(postRow.concept),
+        });
+        return {
+          imageUrl: generated.imageUrl,
+          mediaProvider: generated.mediaProvider as
+            | "flux-schnell"
+            | "flux-kontext"
+            | "flux"
+            | "cloudflare-flux-schnell",
+        };
+      },
+      generatePremiumReference: async ({
+        prompt,
+        inputImageUrl,
+        aspectRatio,
+      }) => {
+        const generated = await generateImageFromPrompt({
+          prompt,
+          companyId,
+          postId,
+          runId: context?.runId ?? null,
+          featuredProductUrl: inputImageUrl,
+          aspectRatio,
+          usePremiumReference: true,
+          liveUatBudget: false,
+        });
+        return {
+          imageUrl: generated.imageUrl,
+          mediaProvider: generated.mediaProvider as
+            | "flux-schnell"
+            | "flux-kontext"
+            | "flux"
+            | "cloudflare-flux-schnell",
+        };
+      },
+    });
+
+    for (const warning of still.warnings) {
+      console.warn(`[produceVisual] ${postId} -- ${warning}`);
+    }
+
+    if (
+      still.mediaProvider === "template-composition" ||
+      still.mediaProvider === "protected-composition" ||
+      still.mediaProvider === "template-fallback"
+    ) {
+      await logCostEvent({
+        companyId,
+        runId: context?.runId ?? null,
+        postId,
+        provider: "composition",
+        model: still.mediaProvider,
+        stepName: "image_composition",
+        estimatedCostUsd: estimateCompositionCost(
+          still.productionMode === "protected_product"
+            ? "protected_product"
+            : "template_based"
+        ),
+      });
+    }
+
+    // Preserve prior fallback artwork URL until this successful upload replaces it
+    // (still.imageUrl is the new object; we only clear error after success).
+    logStep(postId, "marking post ready");
+    const readyPayload = {
+      image_url: still.imageUrl,
+      visual_prompt: visualPrompt,
+      media_provider: still.mediaProvider,
+      pipeline_stage: "ready",
+      error_message: null,
+      updated_at: new Date().toISOString(),
+      production_mode: still.productionMode,
+      creative_style: still.creativeStyle,
+      aspect_ratio: still.aspectRatio,
+      ...(creativeBrief ? { creative_brief: creativeBrief } : {}),
+    };
+
+    let { error: readyError } = await admin
+      .from("posts")
+      .update(readyPayload)
+      .eq("id", postId);
+
+    if (
+      readyError &&
+      /creative_brief|production_mode|creative_style|aspect_ratio/i.test(
+        readyError.message
+      )
+    ) {
+      ({ error: readyError } = await admin
+        .from("posts")
+        .update({
+          image_url: still.imageUrl,
+          visual_prompt: visualPrompt,
+          media_provider: still.mediaProvider,
+          pipeline_stage: "ready",
+          error_message: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", postId));
+    }
 
     if (readyError) {
       throw new Error(`Post ready update failed: ${readyError.message}`);

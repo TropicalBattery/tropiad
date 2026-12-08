@@ -129,6 +129,30 @@ export function PostCard({
           {caption}
         </p>
 
+        {(post.production_mode ||
+          post.creative_style ||
+          post.media_provider ||
+          post.featured_product_id) && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {post.production_mode ? (
+              <Badge variant="secondary">
+                {post.production_mode.split("_").join(" ")}
+              </Badge>
+            ) : null}
+            {post.creative_style ? (
+              <Badge variant="secondary">
+                {post.creative_style.split("_").join(" ")}
+              </Badge>
+            ) : null}
+            {post.media_provider ? (
+              <Badge variant="secondary">{post.media_provider}</Badge>
+            ) : null}
+            {post.featured_product_id ? (
+              <Badge variant="secondary">product ref</Badge>
+            ) : null}
+          </div>
+        )}
+
         {post.hashtags.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {post.hashtags.map((tag) => (

@@ -17,7 +17,21 @@ export type TrendBrief = {
   raw_text: string;
 };
 
-export type MediaProvider = "flux" | "veo";
+export type MediaProvider =
+  | "flux"
+  | "flux-schnell"
+  | "flux-kontext"
+  | "cloudflare-flux-schnell"
+  | "veo"
+  | "template-composition"
+  | "protected-composition"
+  | "template-fallback";
+
+export type ProductionMode =
+  | "template_based"
+  | "protected_product"
+  | "freeform_generation"
+  | "premium_reference";
 
 export type AgentCostContext = {
   companyId: string;
@@ -32,4 +46,9 @@ export type ProduceVisualParams = {
   contentType: "image" | "video" | "carousel";
   brandConfig: BrandConfig;
   context?: AgentCostContext;
+  /**
+   * Reuse existing visual_prompt / captions — do not call Claude.
+   * Used for Live UAT image-only retry after provider failure.
+   */
+  imageOnly?: boolean;
 };

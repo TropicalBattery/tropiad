@@ -133,6 +133,16 @@ function ConceptCard({
         >
           {post.content_type}
         </span>
+        {post.production_mode ? (
+          <span className="rounded-full border border-[#E5E7EB] px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-[#6b7280] dark:border-[#2a2a2a] dark:text-slate-400">
+            {post.production_mode.split("_").join(" ")}
+          </span>
+        ) : null}
+        {post.creative_style ? (
+          <span className="rounded-full border border-[#E5E7EB] px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-[#6b7280] dark:border-[#2a2a2a] dark:text-slate-400">
+            {post.creative_style.split("_").join(" ")}
+          </span>
+        ) : null}
       </div>
 
       {isEditing ? (

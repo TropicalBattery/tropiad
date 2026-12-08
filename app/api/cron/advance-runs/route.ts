@@ -34,6 +34,16 @@ export async function GET(request: Request) {
     return apiError("Unauthorized", 401);
   }
 
+  // Meeting / demo safety: skip content-run advancement and publishing sweeps.
+  if (process.env.TROPIAD_DEMO_MODE === "true") {
+    return apiSuccess({
+      demoMode: true,
+      advanced: false,
+      message:
+        "TROPIAD_DEMO_MODE=true — cron skipped content-run advancement and publishing.",
+    });
+  }
+
   const admin = createAdminClient();
 
   let reapedSteps: Awaited<ReturnType<typeof reapOrphanedSteps>> = {
@@ -54,7 +64,7 @@ export async function GET(request: Request) {
 
   const { data: runs, error } = await admin
     .from("content_runs")
-    .select("id")
+    .select("id, status, trend_brief")
     .not("status", "eq", "complete")
     .not("status", "eq", "failed");
 
@@ -71,6 +81,25 @@ export async function GET(request: Request) {
 
   for (let index = 0; index < (runs ?? []).length; index += 1) {
     const run = runs![index];
+
+    // Local live-UAT isolation: never let production cron advance held runs.
+    const brief =
+      run.trend_brief && typeof run.trend_brief === "object"
+        ? (run.trend_brief as Record<string, unknown>)
+        : null;
+    const liveUatHold =
+      run.status === "uat_hold" ||
+      brief?.live_uat === true ||
+      brief?.isolate_from_cron === true;
+    if (liveUatHold) {
+      results.push({
+        runId: run.id,
+        status: run.status,
+        advanced: false,
+        error: "skipped_live_uat_isolation",
+      });
+      continue;
+    }
 
     if (index > 0) {
       await delay(500);

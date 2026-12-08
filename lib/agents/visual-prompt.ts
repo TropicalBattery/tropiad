@@ -21,6 +21,8 @@ Never include brand names, logos, watermarks, text overlays, signage text, copyr
 
 Focus on the scene, setting, composition, camera angle, lighting, materials, mood, and color palette.
 
+Leave clear negative space in the upper third and lower third for later programmatic logo, headline, and CTA overlays. Prefer subjects away from the extreme top and bottom edges. Do not place critical faces or product details where headline/CTA bands typically sit.
+
 Ensure physical realism appropriate to the subject matter. Avoid distorted objects, impossible geometry, broken reflections, fake or garbled text, extra or missing limbs on people, and unrealistic proportions. Apply common sense realism checks relevant to whatever the concept depicts.`;
 
 function buildDemographicModifier(
@@ -201,10 +203,12 @@ ${businessContext}
 
 Requirements:
 - Single paragraph, 50 to 90 words
-- Suitable for a 1:1 social media feed image
+- Suitable for a 1:1 social media feed image unless the concept specifies another aspect ratio
 - Realistic commercial photography style unless brand style indicates otherwise (e.g. illustration, 3D render)
 - Include setting, composition, lighting, mood, color treatment
+- Prefer creative variety: studio showcase, minimal retail, lifestyle, seasonal outdoor, or educational flat-lay as appropriate — avoid defaulting every product scene to a workshop with a technician
 - Apply realism considerations appropriate to the subject matter described in the concept
+- Do not invent product specifications, prices, warranties, discounts, or certifications
 - Do not mention logos, brand names, text overlays, signage text, or competitor names
 - Return only the prompt text`;
 }

@@ -44,6 +44,10 @@ export function ClientLayout({
   const [mobileOpen, setMobileOpen] = useState(false);
   const base = `/dashboard/${companySlug}`;
 
+  const showLiveUat =
+    process.env.NODE_ENV !== "production" ||
+    process.env.NEXT_PUBLIC_LIVE_UAT_UI === "true";
+
   const navSections = useMemo<SidebarNavSection[]>(
     () => [
       {
@@ -51,6 +55,15 @@ export function ClientLayout({
         items: [
           { label: "Dashboard", href: base, icon: LayoutDashboard },
           { label: "Approve", href: `${base}/approve`, icon: CheckSquare },
+          ...(showLiveUat
+            ? [
+                {
+                  label: "Live UAT",
+                  href: `${base}/live-uat`,
+                  icon: CheckSquare,
+                },
+              ]
+            : []),
           { label: "Cycles", href: `${base}/cycles`, icon: RefreshCw },
         ],
       },
@@ -81,7 +94,7 @@ export function ClientLayout({
         ],
       },
     ],
-    [base]
+    [base, showLiveUat]
   );
 
   const companyInitials = companyName.slice(0, 2).toUpperCase();

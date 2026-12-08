@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { assertClientCompanyAccess } from "@/lib/data/client-settings-access";
+import { registerUploadedProductPhoto } from "@/lib/products/photo-admin";
 import { createAdminClient } from "@/lib/supabase/server";
 import type { ProductPhoto } from "@/lib/supabase/types";
 
@@ -13,12 +14,15 @@ const ACCEPTED_PHOTO_TYPES = new Set([
 ]);
 
 const MAX_SIZE_MB = 10;
+const MAX_BULK_FILES = 20;
 
 const patchProductPhotoSchema = z.object({
   id: z.string().uuid(),
   name: z.string().min(1).optional(),
   description: z.string().nullable().optional(),
   active: z.boolean().optional(),
+  sku: z.string().nullable().optional(),
+  role: z.enum(["primary", "alternate", "detail"]).optional(),
 });
 
 type RouteContext = {
@@ -29,22 +33,76 @@ async function getCompanyFromContext(context: RouteContext) {
   return assertClientCompanyAccess(context.params.company);
 }
 
-export async function GET(_request: NextRequest, context: RouteContext) {
+export async function GET(request: NextRequest, context: RouteContext) {
   try {
     const company = await getCompanyFromContext(context);
     const admin = createAdminClient();
+    const url = request.nextUrl;
+    const matchStatus = url.searchParams.get("matchStatus");
+    const processingStatus = url.searchParams.get("processingStatus");
+    const activeParam = url.searchParams.get("active");
+    const search = url.searchParams.get("q")?.trim() ?? "";
+    const role = url.searchParams.get("role");
 
-    const { data, error } = await admin
+    let query = admin
       .from("product_photos")
       .select("*")
       .eq("company_id", company.id)
       .order("created_at", { ascending: false });
 
+    if (
+      matchStatus &&
+      ["unmatched", "ambiguous", "suggested", "confirmed", "rejected"].includes(
+        matchStatus
+      )
+    ) {
+      query = query.eq("match_status", matchStatus);
+    }
+
+    if (
+      processingStatus &&
+      ["pending", "processing", "ready", "error"].includes(processingStatus)
+    ) {
+      query = query.eq("processing_status", processingStatus);
+    }
+
+    if (activeParam === "true") {
+      query = query.eq("active", true);
+    } else if (activeParam === "false") {
+      query = query.eq("active", false);
+    }
+
+    if (role && ["primary", "alternate", "detail"].includes(role)) {
+      query = query.eq("role", role);
+    }
+
+    const { data, error } = await query;
+
     if (error) {
       return apiError(error.message, 500);
     }
 
-    return apiSuccess((data ?? []) as ProductPhoto[]);
+    let photos = (data ?? []) as ProductPhoto[];
+
+    if (search) {
+      const needle = search.toLowerCase();
+      photos = photos.filter((photo) => {
+        const haystack = [
+          photo.name,
+          photo.description,
+          photo.sku,
+          photo.suggested_sku,
+          photo.original_filename,
+          photo.original_storage_path,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return haystack.includes(needle);
+      });
+    }
+
+    return apiSuccess(photos);
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Failed to fetch product photos.";
@@ -63,7 +121,6 @@ export async function POST(request: Request, context: RouteContext) {
       return apiError("Invalid form data", 400);
     }
 
-    const file = formData.get("file");
     const name = String(formData.get("name") ?? "").trim();
     const descriptionRaw = formData.get("description");
     const description =
@@ -71,55 +128,89 @@ export async function POST(request: Request, context: RouteContext) {
         ? descriptionRaw.trim()
         : null;
 
-    if (!(file instanceof File)) {
+    const files: File[] = [];
+    const single = formData.get("file");
+    if (single instanceof File) {
+      files.push(single);
+    }
+    for (const value of formData.getAll("files")) {
+      if (value instanceof File) {
+        files.push(value);
+      }
+    }
+
+    if (files.length === 0) {
       return apiError("Photo file is required", 400);
     }
 
-    if (!name) {
+    if (files.length > MAX_BULK_FILES) {
+      return apiError(`Upload at most ${MAX_BULK_FILES} files at once.`, 400);
+    }
+
+    // Single-file legacy path still requires a product name for compatibility.
+    if (files.length === 1 && !name) {
       return apiError("Product name is required", 400);
     }
 
-    if (!ACCEPTED_PHOTO_TYPES.has(file.type)) {
-      return apiError("Please upload a PNG, JPG, or WEBP file.", 400);
+    for (const file of files) {
+      if (!ACCEPTED_PHOTO_TYPES.has(file.type)) {
+        return apiError("Please upload PNG, JPG, or WEBP files only.", 400);
+      }
+      if (file.size > MAX_SIZE_MB * 1024 * 1024) {
+        return apiError(`Each photo must be under ${MAX_SIZE_MB}MB.`, 400);
+      }
     }
 
-    if (file.size > MAX_SIZE_MB * 1024 * 1024) {
-      return apiError(`Photo must be under ${MAX_SIZE_MB}MB.`, 400);
-    }
-
+    const created: ProductPhoto[] = [];
+    const errors: Array<{ filename: string; message: string }> = [];
     const admin = createAdminClient();
-    const extension = file.name.split(".").pop() ?? "jpg";
-    const path = `${company.slug}/products/${Date.now()}.${extension}`;
 
-    const { error: uploadError } = await admin.storage
-      .from("brand-assets")
-      .upload(path, file, { upsert: true, contentType: file.type });
+    for (const file of files) {
+      try {
+        const { id } = await registerUploadedProductPhoto({
+          companyId: company.id,
+          file,
+          filename: file.name,
+          name: files.length === 1 ? name : name || null,
+          description,
+          processDerivatives: true,
+        });
 
-    if (uploadError) {
-      return apiError(uploadError.message, 500);
+        const { data, error } = await admin
+          .from("product_photos")
+          .select("*")
+          .eq("id", id)
+          .single();
+
+        if (error || !data) {
+          errors.push({
+            filename: file.name,
+            message: error?.message ?? "Failed to load registered photo.",
+          });
+          continue;
+        }
+
+        created.push(data as ProductPhoto);
+      } catch (err) {
+        errors.push({
+          filename: file.name,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
 
-    const {
-      data: { publicUrl },
-    } = admin.storage.from("brand-assets").getPublicUrl(path);
-
-    const { data, error } = await admin
-      .from("product_photos")
-      .insert({
-        company_id: company.id,
-        name,
-        description,
-        photo_url: publicUrl,
-        active: true,
-      })
-      .select("*")
-      .single();
-
-    if (error || !data) {
-      return apiError(error?.message ?? "Failed to create product photo.", 500);
+    if (created.length === 0) {
+      return apiError(
+        errors[0]?.message ?? "Failed to create product photo.",
+        500
+      );
     }
 
-    return apiSuccess(data as ProductPhoto, 201);
+    if (files.length === 1) {
+      return apiSuccess(created[0], 201);
+    }
+
+    return apiSuccess({ photos: created, errors }, 201);
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Failed to create product photo.";
@@ -165,7 +256,12 @@ export async function PATCH(request: Request, context: RouteContext) {
       name?: string;
       description?: string | null;
       active?: boolean;
-    } = {};
+      sku?: string | null;
+      role?: string;
+      updated_at?: string;
+    } = {
+      updated_at: new Date().toISOString(),
+    };
     if (parsed.data.name !== undefined) {
       updates.name = parsed.data.name.trim();
     }
@@ -175,8 +271,14 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (parsed.data.active !== undefined) {
       updates.active = parsed.data.active;
     }
+    if (parsed.data.sku !== undefined) {
+      updates.sku = parsed.data.sku?.trim() || null;
+    }
+    if (parsed.data.role !== undefined) {
+      updates.role = parsed.data.role;
+    }
 
-    if (Object.keys(updates).length === 0) {
+    if (Object.keys(updates).length <= 1) {
       return apiError("No fields to update.", 400);
     }
 
@@ -223,6 +325,8 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
       return apiError("Product photo not found.", 404);
     }
 
+    // Soft-deactivate preferred over hard delete for synced originals;
+    // hard delete remains for explicit removal of library rows only.
     const { error } = await admin.from("product_photos").delete().eq("id", id);
 
     if (error) {

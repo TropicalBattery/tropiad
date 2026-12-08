@@ -6,6 +6,7 @@ import {
   estimateClaudeCost,
   logCostEvent,
 } from "@/lib/agents/cost-tracking";
+import { parseStructuredJson } from "@/lib/agents/structured-json";
 import type { TrendBrief, TrendBriefAngle } from "@/lib/agents/types";
 import type { BrandConfig } from "@/lib/supabase/types";
 import {
@@ -17,7 +18,24 @@ const SYSTEM_PROMPT = `You are a trend research assistant for a social media con
 
 Focus on current information, preferably from the last 7 days. Also consider seasonal, cultural, weather, holiday, and business-calendar angles relevant to the next 2 weeks for the business's market.
 
-Be specific to THIS business and industry. Avoid generic advice. Do not write finished social media posts. Return useful angles that a copywriter can develop.
+Broaden research beyond a single problem theme. Diversify across:
+- Automotive industry developments and accessories/fluids when relevant
+- Consumer interests and buying behaviour
+- Local culture and lifestyle (including Jamaican culture when the market is Jamaica)
+- Seasonal events and community interests
+- Commercial / fleet operations
+- Educational opportunities and product discovery
+- Customer engagement and positive brand storytelling
+
+Trend research should INFORM marketing strategy — it must not dictate that every weekly concept repeats the same maintenance or deterioration message.
+
+Be specific to THIS business and its full product/service range. Avoid generic advice. Do not write finished social media posts. Return useful angles that a copywriter can develop.
+
+Evidence rules:
+- News-based or event-based claims require traceable source_urls from the web search tool.
+- Do not fabricate news, events, statistics, or quotes.
+- If evidence is weak, set confidence to "low" and explain in risk_notes.
+- Prefer a mix of confident sourced angles and lighter seasonal/cultural angles that do not invent facts.
 
 Do not copy competitor wording. Do not suggest using competitor logos, copyrighted assets, or private account content. If competitor handles are supplied but cannot be accessed reliably, note this in risk_notes.`;
 
@@ -60,7 +78,10 @@ Market/location: ${brandConfig.timezone || "not specified"}
 
 Find 5 to 8 timely social media content angles SPECIFIC to this business and its industry.
 
+Diversify the set: do not return a batch where nearly every angle is battery failure, deterioration, or "get a check-up". Include at least several distinct pillars such as lifestyle, product discovery, community/seasonal, commercial/fleet, education, accessories/fluids, or positive brand storytelling when they fit the brand.
+
 For each angle, include: angle, why_now, suggested_content_type, source_urls, confidence, risk_notes.
+For news/event claims, source_urls must contain real URLs from search. Leave source_urls empty only for non-news seasonal/cultural inspiration, and mark confidence accordingly.
 
 Return valid JSON only. No markdown. No explanation.
 
@@ -77,12 +98,6 @@ JSON shape:
     }
   ]
 }`;
-}
-
-function parseJsonFromResponse(text: string): unknown {
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-  const payload = fenced?.[1]?.trim() ?? text.trim();
-  return JSON.parse(payload);
 }
 
 function getResponseText(content: Anthropic.Message["content"]): string {
@@ -109,9 +124,17 @@ function parseTrendAngles(rawText: string): TrendBriefAngle[] {
   let parsed: unknown;
 
   try {
-    parsed = parseJsonFromResponse(rawText);
-  } catch {
-    throw new TrendScoutParseError("Failed to parse Claude JSON response.");
+    const extracted = parseStructuredJson<unknown>(rawText, { expectObject: true });
+    if (extracted.truncated) {
+      throw new TrendScoutParseError(
+        "Claude trend JSON appears truncated; refusing incomplete trend data."
+      );
+    }
+    parsed = extracted.value;
+  } catch (error) {
+    if (error instanceof TrendScoutParseError) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new TrendScoutParseError(`Failed to parse Claude JSON response: ${detail}`);
   }
 
   const validated = trendResponseSchema.safeParse(parsed);
@@ -235,7 +258,19 @@ export function renderTrendBriefBullets(brief: TrendBrief): string {
 
 export async function runTrendScout(
   brandConfig: BrandConfig,
-  context?: { companyId: string; runId?: string }
+  context?: {
+    companyId: string;
+    runId?: string;
+    /** When true, parse failures throw instead of silent fallback (Live UAT). */
+    strict?: boolean;
+    onRawResponse?: (payload: {
+      id: string;
+      stop_reason: string | null;
+      usage: Anthropic.Message["usage"] | null;
+      text: string;
+      content: Anthropic.Message["content"];
+    }) => void;
+  }
 ): Promise<TrendBrief> {
   if (!process.env.ANTHROPIC_API_KEY) {
     logTrendScoutWarning(
@@ -301,6 +336,23 @@ export async function runTrendScout(
     }
 
     const rawText = getResponseText(response.content);
+    context?.onRawResponse?.({
+      id: response.id,
+      stop_reason: response.stop_reason,
+      usage: response.usage ?? null,
+      text: rawText,
+      content: response.content,
+    });
+
+    if (response.stop_reason === "max_tokens") {
+      const message =
+        "Claude trend response truncated (stop_reason=max_tokens).";
+      if (context?.strict) {
+        throw new TrendScoutParseError(message);
+      }
+      logTrendScoutWarning(brandConfig, message + " using fallback");
+      return buildFallbackBrief(brandConfig);
+    }
 
     try {
       const angles = parseTrendAngles(rawText);
@@ -308,6 +360,9 @@ export async function runTrendScout(
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Invalid trend brief response";
+      if (context?.strict) {
+        throw error instanceof Error ? error : new TrendScoutParseError(message);
+      }
       logTrendScoutWarning(
         brandConfig,
         "Parse validation failed, using fallback",
@@ -316,6 +371,9 @@ export async function runTrendScout(
       return buildFallbackBrief(brandConfig);
     }
   } catch (error) {
+    if (context?.strict) {
+      throw error;
+    }
     const message =
       error instanceof Error ? error.message : "Trend scout request failed";
     logTrendScoutWarning(

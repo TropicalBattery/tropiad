@@ -38,6 +38,9 @@ export default async function ClientApprovePage({
       .select("*")
       .eq("company_id", company.id)
       .not("pipeline_stage", "in", "(published,rejected)")
+      // Live UAT posts are managed only via /live-uat — keep them out of production Approve.
+      .not("concept", "ilike", "%__PHASE23_LIVE_UAT__%")
+      .not("concept", "ilike", "%__PHASE24_VAL_UAT__%")
       .or(
         "gate1_status.eq.pending,gate2_status.eq.pending,gate2_status.eq.edit_requested,and(gate1_status.eq.approved,pipeline_stage.in.(ideation,visual,producing,failed,awaiting_connection,copywriting,ready))"
       )

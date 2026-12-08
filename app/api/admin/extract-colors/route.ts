@@ -158,6 +158,9 @@ function getResponseText(content: Anthropic.Message["content"]): string {
 }
 
 /** Hobby ceiling is 60s (legacy Hobby default is ~10s without this). */
+/** Paid Claude path — never statically generate or run on ordinary page loads. */
+export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 export const maxDuration = 60;
 
 export async function POST(request: Request) {

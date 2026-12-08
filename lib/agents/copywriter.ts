@@ -4,9 +4,15 @@ import {
   logCostEvent,
 } from "@/lib/agents/cost-tracking";
 import { getRecentRejectionSummary } from "@/lib/agents/rejection-feedback";
+import { parseStructuredJson } from "@/lib/agents/structured-json";
 import { renderTrendBriefBullets } from "@/lib/agents/trend-scout";
 import type { TrendBrief } from "@/lib/agents/types";
 import type { SuggestedTimeTag } from "@/lib/agents/scheduling-heuristics";
+import {
+  creativeBriefPromptContract,
+  parseCreativeBrief,
+  type CreativeBrief,
+} from "@/lib/creative/brief";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { BrandConfig } from "@/lib/supabase/types";
 import { getRelevantHolidays } from "@/lib/utils/holiday-dates";
@@ -36,6 +42,7 @@ type RawConceptResult = {
   content_category?: string;
   suggested_time_tag?: string;
   voice_over?: string | null;
+  creative_brief?: unknown;
 };
 
 const PLATFORM_LABELS: Record<Platform, string> = {
@@ -56,9 +63,13 @@ const PLATFORM_CONSTRAINTS: Record<Platform, string> = {
 };
 
 function parseJsonFromResponse<T>(text: string): T {
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-  const payload = fenced?.[1]?.trim() ?? text.trim();
-  return JSON.parse(payload) as T;
+  const extracted = parseStructuredJson<T>(text);
+  if (extracted.truncated) {
+    throw new Error(
+      "Claude JSON appears truncated; refusing incomplete marketing data."
+    );
+  }
+  return extracted.value;
 }
 
 function normalizeHashtags(hashtags: string[]): string[] {
@@ -71,6 +82,8 @@ function buildCaptionSystemPrompt(brand: BrandConfig): string {
       ? brand.topics_to_avoid.join(", ")
       : "None specified";
 
+  const today = new Date().toISOString().slice(0, 10);
+
   return [
     "You are an expert social media copywriter.",
     "Write on-brand captions that match the client's voice exactly.",
@@ -82,6 +95,15 @@ function buildCaptionSystemPrompt(brand: BrandConfig): string {
     `Target audience: ${brand.target_audience}`,
     `Unique selling point: ${brand.unique_selling_point}`,
     `Topics to avoid: ${avoidTopics}`,
+    `Today's date (UTC): ${today}. Reflect current season only when relevant.`,
+    "",
+    "Caption quality rules:",
+    "- Keep captions concise and engaging for social scrolling.",
+    "- Prefer authentic Jamaican/Caribbean context when it fits the brand.",
+    "- Include one clear call to action when appropriate.",
+    "- Avoid repetitive marketing clichés and filler hype.",
+    "- Do not invent free battery checks, discounts, warranties, certifications, hurricane-season offers, or other promotions unless they appear in verified brand materials.",
+    "- If seasonal weather messaging is used, keep it factual and non-alarmist; flag speculative storm claims for human review.",
     "",
     "Return ONLY valid JSON with this shape:",
     '{ "caption": "...", "hashtags": ["tag1", "tag2"] }',
@@ -201,7 +223,7 @@ function buildConceptsSystemPrompt(brand: BrandConfig): string {
     "",
     "Generate exactly 7 post concepts as a JSON array.",
     "Each object must follow this exact structure:",
-    '{ "platform": "Instagram", "concept": "Full concept description here", "content_type": "Image" | "Video" | "Carousel", "content_category": "educational" | "promotional" | "engagement", "suggested_time_tag": "morning" | "midday" | "evening" | "anytime", "voice_over": "script here max 15 words" | null }',
+    '{ "platform": "Instagram", "concept": "Full concept description here", "content_type": "Image" | "Video" | "Carousel", "content_category": "educational" | "promotional" | "engagement", "suggested_time_tag": "morning" | "midday" | "evening" | "anytime", "voice_over": "script here max 15 words" | null, "creative_brief": { optional structured brief } }',
     "voice_over rules:",
     "- Required on every object — use null for Image and Carousel concepts",
     "- Required for ALL Video concepts — a short script string or null only for atmospheric/cinematic Video",
@@ -213,6 +235,22 @@ function buildConceptsSystemPrompt(brand: BrandConfig): string {
     "Choose suggested_time_tag from content nature (e.g. morning prep routine -> morning, lunch special -> midday, dinner ambiance -> evening, FAQ carousel -> anytime).",
     "Distribute concepts across active platforms according to the content mix ratios.",
     "Assign each concept a content_category aligned with the promotional, educational, or engagement mix.",
+    "",
+    "Creative diversity requirements:",
+    "- Select flexibly across marketing pillars: product discovery, product education, lifestyle, brand awareness, customer experience, engagement, commercial/fleet solutions, seasonal campaigns, community storytelling, and inventory-driven opportunities.",
+    "- Do not generate several concepts that communicate essentially the same message (e.g. multiple 'battery is dying / get a check-up' posts).",
+    "- Balance positive, aspirational, educational, and problem-solving content across the batch.",
+    "- Consider the broader product catalogue (batteries, fluids, accessories, commercial solutions) — not only automotive starter batteries.",
+    "- Trends inform strategy; they must not force every concept onto one research theme.",
+    "- Vary creative directions (premium studio, minimalist, retail promotion, educational graphic, technical highlight, lifestyle, seasonal, customer awareness, product range).",
+    "- Do not place every product in an automotive workshop with a technician.",
+    "- Choose production_mode from the marketing objective, trends, and inventory intelligence — no fixed product-to-general-content ratio.",
+    "- Use protected_product only when promoting a specific inventory product, SKU, or overstock item that needs authentic packaging photography.",
+    "- Lifestyle, brand awareness, educational, seasonal, and engagement concepts may use freeform_generation (Cloudflare) or template_based without requiring a product photograph.",
+    "- Preserve overstock / inventory-driven extras when supplied; do not drop approved overstock concepts.",
+    "- Do not request premium_reference unless explicitly necessary.",
+    "",
+    creativeBriefPromptContract(),
     "",
     "Return ONLY valid JSON array, no markdown.",
     '[{ "platform": "Instagram", "concept": "...", "content_type": "Video", "content_category": "promotional", "suggested_time_tag": "midday", "voice_over": "Fresh bowls built right. Your way. Every single time." }]',
@@ -370,6 +408,8 @@ Overstock / excess inventory to feature this week -- generate exactly ${overstoc
 Products:
 ${lines.join("\n")}${strategyBlock}
 
+For each overstock-featured concept, end with FEATURE_PRODUCT: SKU [exact sku from the list above] so the approved inventory photograph is used. Do not substitute a different SKU.
+
 IMPORTANT: Return a JSON array with exactly ${total} concepts total (${7} regular + ${overstock.postCount} overstock-featured).`;
 }
 
@@ -507,31 +547,38 @@ async function getCatalogueContext(companyId: string): Promise<string> {
 
 async function getProductLibraryContext(companyId: string): Promise<string> {
   const supabase = createAdminClient();
+  // Only confirmed, active photographs are eligible for inventory-specific ads.
   const { data: photos } = await supabase
     .from("product_photos")
-    .select("id, name, description")
+    .select("id, name, description, sku, role")
     .eq("company_id", companyId)
     .eq("active", true)
+    .eq("match_status", "confirmed")
+    .not("sku", "is", null)
+    .order("role", { ascending: true })
     .order("created_at", { ascending: false });
 
   if (!photos || photos.length === 0) {
     return "";
   }
 
-  const lines = photos.map(
-    (photo) =>
-      `- "${photo.name}"${photo.description ? `: ${photo.description}` : ""}`
-  );
+  const lines = photos.map((photo) => {
+    const skuPart = photo.sku ? `SKU ${photo.sku}` : "SKU unknown";
+    const rolePart = photo.role === "primary" ? " [primary]" : "";
+    const desc = photo.description ? `: ${photo.description}` : "";
+    return `- ${skuPart} | "${photo.name}"${rolePart}${desc}`;
+  });
 
   return `
 
-Available product photos (real photos the client has uploaded):
+Available confirmed product photographs (authoritative inventory-linked references):
 ${lines.join("\n")}
 
-When writing an image-based concept where one of these specific products should be the hero of the shot, end the concept with:
+When writing an image-based concept where one of these specific products should be the hero of the shot, end the concept with ONE of:
+FEATURE_PRODUCT: SKU [exact sku]
 FEATURE_PRODUCT: [exact product name]
 
-This tells the image generator to use the client's actual product photo as a visual reference when creating the stylized marketing image. The result will look like a professional photo of that real product in a styled scene -- not just a generic stock image.
+Prefer SKU when available. This tells the image generator to use the client's actual product photo as a visual reference. Do not invent SKUs. Do not reference unmatched or ambiguous catalogue items.
 
 Only add FEATURE_PRODUCT when the concept is specifically about showcasing that product. Do not add it for lifestyle, atmosphere, behind-the-scenes, or general brand concepts. Add it for roughly 30-40% of image concepts when a product library exists.`;
 }
@@ -622,43 +669,119 @@ Do not force every concept to mention an occasion. Only reference an occasion wh
 
 function parseFeaturedProductFromConcept(rawConcept: string): {
   cleanConcept: string;
-  featuredProductName: string | null;
+  featuredProductRef: string | null;
 } {
   const productMatch = rawConcept.match(/FEATURE_PRODUCT:\s*(.+)/i);
-  const featuredProductName = productMatch?.[1]?.trim() ?? null;
+  const featuredProductRef = productMatch?.[1]?.trim() ?? null;
   const cleanConcept = rawConcept.replace(/FEATURE_PRODUCT:.+/i, "").trim();
 
-  return { cleanConcept, featuredProductName };
+  return { cleanConcept, featuredProductRef };
 }
 
 function parseConceptForInsert(rawConcept: string): {
   cleanConcept: string;
-  featuredProductName: string | null;
+  featuredProductRef: string | null;
 } {
-  const { cleanConcept: afterProduct, featuredProductName } =
+  const { cleanConcept: afterProduct, featuredProductRef } =
     parseFeaturedProductFromConcept(rawConcept);
   const cleanConcept = afterProduct.replace(/VOICE_OVER:.+/i, "").trim();
 
-  return { cleanConcept, featuredProductName };
+  return { cleanConcept, featuredProductRef };
 }
 
+function extractSkuFromFeaturedRef(ref: string): string | null {
+  const skuPrefixed = ref.match(/^SKU\s+([A-Za-z0-9._/-]+)$/i);
+  if (skuPrefixed?.[1]) {
+    return skuPrefixed[1].trim();
+  }
+  const parenthetical = ref.match(/\(\s*SKU\s+([^)]+)\)/i);
+  if (parenthetical?.[1]) {
+    return parenthetical[1].trim();
+  }
+  return null;
+}
+
+type FeaturedResolveResult = {
+  id: string | null;
+  warning: string | null;
+};
+
+/**
+ * Resolve FEATURE_PRODUCT to a confirmed active photograph.
+ * Prefer authoritative SKU. Never auto-confirm unmatched/ambiguous rows.
+ */
 async function resolveFeaturedProductId(
   companyId: string,
-  featuredProductName: string | null
-): Promise<string | null> {
-  if (!featuredProductName) {
-    return null;
+  featuredProductRef: string | null,
+  options?: { preferredSkus?: string[]; isOverstockExtra?: boolean }
+): Promise<FeaturedResolveResult> {
+  if (!featuredProductRef) {
+    if (options?.isOverstockExtra && options.preferredSkus?.length) {
+      return {
+        id: null,
+        warning: `[PRODUCT_RESOLVE_WARNING: Overstock concept did not declare FEATURE_PRODUCT for intended SKU(s) ${options.preferredSkus.join(", ")}. No inventory photograph will be used.]`,
+      };
+    }
+    return { id: null, warning: null };
   }
 
   const supabase = createAdminClient();
-  const { data: match } = await supabase
-    .from("product_photos")
-    .select("id")
-    .eq("company_id", companyId)
-    .ilike("name", featuredProductName)
-    .maybeSingle();
+  const skuFromRef = extractSkuFromFeaturedRef(featuredProductRef);
+  const preferred = options?.preferredSkus ?? [];
 
-  return match?.id ?? null;
+  if (skuFromRef && preferred.length > 0 && !preferred.includes(skuFromRef)) {
+    return {
+      id: null,
+      warning: `[PRODUCT_RESOLVE_WARNING: Intended FEATURE_PRODUCT SKU ${skuFromRef} is not in the approved overstock SKU set (${preferred.join(", ")}). No substitution applied.]`,
+    };
+  }
+
+  const skuCandidates = [
+    ...(skuFromRef ? [skuFromRef] : []),
+    ...preferred,
+  ].filter((value, index, arr) => arr.indexOf(value) === index);
+
+  for (const sku of skuCandidates) {
+    const { data: bySku } = await supabase
+      .from("product_photos")
+      .select("id, role, match_status, active")
+      .eq("company_id", companyId)
+      .eq("sku", sku)
+      .eq("active", true)
+      .eq("match_status", "confirmed")
+      .order("role", { ascending: true })
+      .order("created_at", { ascending: true })
+      .limit(5);
+
+    const primary =
+      bySku?.find((row) => row.role === "primary") ?? bySku?.[0] ?? null;
+    if (primary) {
+      return { id: primary.id, warning: null };
+    }
+  }
+
+  if (!skuFromRef) {
+    const { data: byName } = await supabase
+      .from("product_photos")
+      .select("id, role")
+      .eq("company_id", companyId)
+      .eq("active", true)
+      .eq("match_status", "confirmed")
+      .ilike("name", featuredProductRef)
+      .order("role", { ascending: true })
+      .limit(5);
+
+    const primary =
+      byName?.find((row) => row.role === "primary") ?? byName?.[0] ?? null;
+    if (primary) {
+      return { id: primary.id, warning: null };
+    }
+  }
+
+  return {
+    id: null,
+    warning: `[PRODUCT_RESOLVE_WARNING: Intended product "${featuredProductRef}" could not be reliably resolved to a confirmed active product photograph. No reference image will be used; no substitute product was selected.]`,
+  };
 }
 
 export async function generateConcepts(
@@ -746,6 +869,7 @@ export async function generateConcepts(
     content_category: normalizeContentCategory(item.content_category, index),
     suggested_time_tag: normalizeSuggestedTimeTag(item.suggested_time_tag),
     voice_over: item.voice_over ?? null,
+    creative_brief: parseCreativeBrief(item.creative_brief),
   }));
 
   if (concepts.length !== expectedConceptCount) {
@@ -764,12 +888,15 @@ export async function generateConcepts(
 
   const postsToInsert = await Promise.all(
     concepts.map(async (item, index) => {
-      const { cleanConcept, featuredProductName } =
-        parseConceptForInsert(item.concept);
-      const featuredProductId = await resolveFeaturedProductId(
-        companyId,
-        featuredProductName
+      const { cleanConcept, featuredProductRef } = parseConceptForInsert(
+        item.concept
       );
+      const isOverstockExtra = index >= overstockExtraStartIndex;
+      const { id: featuredProductId, warning: resolveWarning } =
+        await resolveFeaturedProductId(companyId, featuredProductRef, {
+          preferredSkus: isOverstockExtra ? overstock?.skus : undefined,
+          isOverstockExtra,
+        });
       const voiceOverScript =
         typeof item.voice_over === "string" &&
         item.voice_over.trim() !== "" &&
@@ -777,32 +904,75 @@ export async function generateConcepts(
           ? item.voice_over.trim()
           : null;
 
-      const isOverstockExtra = index >= overstockExtraStartIndex;
       const overstockRecommendationId =
         isOverstockExtra && sourceRecommendationId
           ? sourceRecommendationId
           : null;
 
+      const conceptWithWarning = resolveWarning
+        ? `${cleanConcept}\n\n${resolveWarning}`
+        : cleanConcept;
+
+      if (resolveWarning) {
+        console.warn(
+          `[ideation] product resolve warning for concept ${index + 1}: ${resolveWarning}`
+        );
+      }
+
+      const brief: CreativeBrief | null = item.creative_brief;
       return {
         company_id: companyId,
         run_id: runId,
         platform: item.platform,
         content_type: item.content_type,
         content_category: item.content_category,
-        concept: cleanConcept,
+        concept: conceptWithWarning,
         featured_product_id: featuredProductId,
         voice_over_script: voiceOverScript,
         suggested_time_tag: item.suggested_time_tag,
         gate1_status: "pending",
         gate2_status: "pending",
         pipeline_stage: "ideation",
-        hashtags: [],
+        hashtags: [] as string[],
         overstock_recommendation_id: overstockRecommendationId,
+        ...(brief
+          ? {
+              creative_brief: brief,
+              production_mode: brief.production_mode ?? null,
+              creative_style: brief.creative_style ?? null,
+              aspect_ratio: brief.aspect_ratio ?? null,
+            }
+          : {}),
       };
     })
   );
 
-  const { error: insertError } = await supabase.from("posts").insert(postsToInsert);
+  let { error: insertError } = await supabase.from("posts").insert(postsToInsert);
+
+  if (
+    insertError &&
+    /creative_brief|production_mode|creative_style|aspect_ratio/i.test(
+      insertError.message
+    )
+  ) {
+    const legacyRows = postsToInsert.map((row) => ({
+      company_id: row.company_id,
+      run_id: row.run_id,
+      platform: row.platform,
+      content_type: row.content_type,
+      content_category: row.content_category,
+      concept: row.concept,
+      featured_product_id: row.featured_product_id,
+      voice_over_script: row.voice_over_script,
+      suggested_time_tag: row.suggested_time_tag,
+      gate1_status: row.gate1_status,
+      gate2_status: row.gate2_status,
+      pipeline_stage: row.pipeline_stage,
+      hashtags: row.hashtags,
+      overstock_recommendation_id: row.overstock_recommendation_id,
+    }));
+    ({ error: insertError } = await supabase.from("posts").insert(legacyRows));
+  }
 
   if (insertError) {
     throw new Error(`Failed to insert concepts: ${insertError.message}`);

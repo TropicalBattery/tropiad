@@ -45,7 +45,16 @@ export async function POST(request: Request, { params }: RouteContext) {
       return apiError(postError?.message ?? "Post not found.", 404);
     }
 
+    const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
+    const liveUat = isLiveUatPost(post);
+
     if (body.gate === 1) {
+      if (liveUat) {
+        return apiError(
+          "Live UAT concepts must be approved in /live-uat (not the production Approve queue).",
+          403
+        );
+      }
       const { data: updatedPost, error: updateError } = await supabase
         .from("posts")
         .update({
@@ -71,6 +80,13 @@ export async function POST(request: Request, { params }: RouteContext) {
         post: updatedPost,
         message: "Gate 1 approved.",
       });
+    }
+
+    if (liveUat) {
+      return apiError(
+        "Live UAT safety guard: Gate 2 approve/publish is blocked for Live UAT posts. Review them in /live-uat only.",
+        403
+      );
     }
 
     const publishNow = Boolean(body.publishNow);

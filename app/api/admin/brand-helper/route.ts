@@ -8,6 +8,9 @@ import { getSessionUser } from "@/lib/auth/session";
 import { canAccessOperatorTools } from "@/lib/auth/roles";
 import { apiError, apiSuccess } from "@/lib/api/response";
 
+/** Claude-backed helper — never statically generate. */
+export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 /** Hobby ceiling is 60s (legacy Hobby default is ~10s without this). */
 export const maxDuration = 60;
 

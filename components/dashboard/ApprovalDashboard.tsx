@@ -266,6 +266,23 @@ export function ApprovalDashboard({
   const isAllPending = selectedRun === ALL_PENDING_RUN_VALUE;
   const approveAllLabel = isAllPending ? "Approve all visible" : "Approve all";
 
+  const earlierStageCount = gate1Posts.length + productionPosts.length;
+  const gate2EmptyTitle =
+    earlierStageCount > 0
+      ? "No posts are ready for final approval yet."
+      : "No posts in this cycle.";
+  const gate2EmptyDescription =
+    earlierStageCount > 0
+      ? `${earlierStageCount} still in earlier stages — ${[
+          gate1Posts.length > 0 ? `${gate1Posts.length} in New ideas` : null,
+          productionPosts.length > 0
+            ? `${productionPosts.length} in production`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(", ")}.`
+      : undefined;
+
   const refreshQueue = useCallback(async () => {
     if (refreshInFlightRef.current) {
       return;
@@ -1082,7 +1099,8 @@ export function ApprovalDashboard({
                   posts={gate2Posts}
                   companyName={company.name}
                   isUpdating={isUpdating || isApprovingAll}
-                  emptyTitle="No posts are ready for final approval in this cycle."
+                  emptyTitle={gate2EmptyTitle}
+                  emptyDescription={gate2EmptyDescription}
                   onApprove={handleGate2Approve}
                   onPublishNow={handleGate2PublishNow}
                   onReject={(post) => openRejectionModal(post, "gate2")}

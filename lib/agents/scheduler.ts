@@ -225,6 +225,22 @@ export async function publishPost(
   let post = await fetchPost(postId);
   const immediate = Boolean(context?.immediate);
 
+  if (
+    process.env.TROPIAD_DEMO_MODE === "true" ||
+    process.env.TROPIAD_PUBLISHING_ENABLED === "false"
+  ) {
+    throw new Error(
+      "Publishing disabled (TROPIAD_DEMO_MODE or TROPIAD_PUBLISHING_ENABLED=false)."
+    );
+  }
+
+  const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
+  if (isLiveUatPost(post)) {
+    throw new Error(
+      "Live UAT safety guard: publishPost/Zernio is blocked for Live UAT posts."
+    );
+  }
+
   if (post.zernio_post_id) {
     console.log(
       `[publishPost] ${postId} already has zernio_post_id, skipping`
