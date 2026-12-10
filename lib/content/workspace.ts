@@ -1,9 +1,17 @@
 import { format, startOfWeek } from "date-fns";
 
-import { isRetryableProductionPost } from "@/lib/approvals/production-status";
+import {
+  DEFAULT_WORKSPACE_CAPABILITIES,
+  type WorkspaceCapabilities,
+} from "@/lib/content/capabilities";
 import { isLiveUatConcept } from "@/lib/live-uat/isolation";
 import type { ContentRun, Post } from "@/lib/supabase/types";
 
+import { deriveCampaignTitle } from "./campaign-title";
+import {
+  planWorkspaceRecovery,
+  shouldShowWorkspaceRetry,
+} from "./recovery";
 import {
   CONTENT_UX_STATUS_ORDER,
   deriveContentUxStatus,
@@ -33,6 +41,20 @@ export const DEFAULT_WORKSPACE_FILTERS: WorkspaceFilters = {
   includeArchived: false,
 };
 
+/** Prefer newest run week (current campaign) over showing every historical week. */
+export function resolveDefaultWorkspaceWeek(
+  runs: WorkspaceRun[],
+  preferredWeek?: string | null
+): string {
+  if (preferredWeek && /^\d{4}-\d{2}-\d{2}$/.test(preferredWeek)) {
+    if (runs.some((run) => run.week_start === preferredWeek)) {
+      return preferredWeek;
+    }
+  }
+  const weeks = listWorkspaceWeeks(runs);
+  return weeks[0] ?? "all";
+}
+
 export type WorkspaceRun = Pick<ContentRun, "id" | "week_start" | "status">;
 
 export type WorkspaceSummaryCounts = {
@@ -44,10 +66,12 @@ export type WorkspaceSummaryCounts = {
 
 export type WorkspaceActionKey =
   | "approve_idea"
+  | "reject_idea"
   | "approve_creative"
   | "request_changes"
   | "authorize_publication"
   | "retry"
+  | "resume_production"
   | "archive";
 
 const TYPE_FILTERS: WorkspaceTypeFilter[] = ["all", "image", "video", "carousel"];
@@ -150,11 +174,19 @@ export function matchesSearch(post: Post, query: string): boolean {
 /** Remove Live UAT posts and (unless requested) archived posts. */
 export function selectWorkspaceBaseline(
   posts: Post[],
-  options: { includeArchived?: boolean } = {}
+  options: {
+    includeArchived?: boolean;
+    /** Resolved on the server and passed through — never infer from client env. */
+    showControlledUat?: boolean;
+  } = {}
 ): Post[] {
+  const showControlledUat = options.showControlledUat === true;
+
   return posts.filter((post) => {
     if (isWorkspaceUatPost(post) || post.pipeline_stage === "live_uat") {
-      return false;
+      if (!showControlledUat) {
+        return false;
+      }
     }
     if (!options.includeArchived && isPostArchived(post)) {
       return false;
@@ -166,14 +198,18 @@ export function selectWorkspaceBaseline(
 export function filterWorkspacePosts(
   posts: Post[],
   filters: Partial<WorkspaceFilters> = {},
-  runs: WorkspaceRun[] = []
+  runs: WorkspaceRun[] = [],
+  capabilities: WorkspaceCapabilities = DEFAULT_WORKSPACE_CAPABILITIES
 ): Post[] {
   const merged = { ...DEFAULT_WORKSPACE_FILTERS, ...filters };
   // Explicitly asking for archived content implies including it.
   const includeArchived =
     merged.includeArchived || merged.status === "archived";
 
-  return selectWorkspaceBaseline(posts, { includeArchived }).filter((post) => {
+  return selectWorkspaceBaseline(posts, {
+    includeArchived,
+    showControlledUat: capabilities.showControlledUat,
+  }).filter((post) => {
     const status = deriveContentUxStatus(post).status;
 
     if (merged.status === "active") {
@@ -211,13 +247,40 @@ export function emptyStatusCounts(): Record<ContentUxStatus, number> {
 
 export function buildWorkspaceSummary(
   posts: Post[],
-  options: { includeArchived?: boolean } = {}
+  options: {
+    includeArchived?: boolean;
+    showControlledUat?: boolean;
+    /** When set, counters reflect this scope (week/type/search) not the whole library. */
+    filters?: Partial<WorkspaceFilters>;
+    runs?: WorkspaceRun[];
+  } = {}
 ): WorkspaceSummaryCounts {
   const byStatus = emptyStatusCounts();
   let active = 0;
   let total = 0;
 
-  for (const post of selectWorkspaceBaseline(posts, options)) {
+  const scoped = options.filters
+    ? filterWorkspacePosts(
+        posts,
+        {
+          ...options.filters,
+          // Count across statuses within the selected campaign/type/search scope.
+          status: "all",
+          includeArchived:
+            options.filters.includeArchived ||
+            options.filters.status === "archived",
+        },
+        options.runs ?? [],
+        {
+          ...DEFAULT_WORKSPACE_CAPABILITIES,
+          showControlledUat:
+            options.showControlledUat ??
+            DEFAULT_WORKSPACE_CAPABILITIES.showControlledUat,
+        }
+      )
+    : selectWorkspaceBaseline(posts, options);
+
+  for (const post of scoped) {
     const status = deriveContentUxStatus(post).status;
     byStatus[status] += 1;
     total += 1;
@@ -237,7 +300,10 @@ export function listWorkspaceWeeks(runs: WorkspaceRun[]): string[] {
 }
 
 /** Newest-first ordering; posts needing attention float up within the active view. */
-export function sortWorkspacePosts(posts: Post[]): Post[] {
+export function sortWorkspacePosts(
+  posts: Post[],
+  options: { prioritizeRunId?: string | null } = {}
+): Post[] {
   const priority: Partial<Record<ContentUxStatus, number>> = {
     needs_attention: 0,
     ready_for_review: 1,
@@ -245,8 +311,16 @@ export function sortWorkspacePosts(posts: Post[]): Post[] {
     changes_requested: 3,
     approved: 4,
   };
+  const prioritizeRunId = options.prioritizeRunId ?? null;
 
   return [...posts].sort((a, b) => {
+    if (prioritizeRunId) {
+      const aMatch = a.run_id === prioritizeRunId ? 0 : 1;
+      const bMatch = b.run_id === prioritizeRunId ? 0 : 1;
+      if (aMatch !== bMatch) {
+        return aMatch - bMatch;
+      }
+    }
     const pa = priority[deriveContentUxStatus(a).status] ?? 9;
     const pb = priority[deriveContentUxStatus(b).status] ?? 9;
     if (pa !== pb) {
@@ -256,25 +330,39 @@ export function sortWorkspacePosts(posts: Post[]): Post[] {
   });
 }
 
-/** Short display headline: first line of concept, else caption. */
+/** Short customer-facing campaign title (not raw truncated briefs). */
 export function getPostHeadline(
-  post: Pick<Post, "concept" | "caption">,
-  maxLength = 90
+  post: Pick<Post, "concept" | "caption"> &
+    Partial<Pick<Post, "content_type">>,
+  maxLength = 64
 ): string {
-  const source = [post.concept, post.caption]
-    .map((value) => value?.trim())
-    .find((value): value is string => Boolean(value));
+  return deriveCampaignTitle(post, maxLength);
+}
 
-  if (!source) {
-    return "Untitled content";
-  }
+/** Status section order for the All active overview. */
+export const WORKSPACE_ACTIVE_SECTION_ORDER: ContentUxStatus[] = [
+  "needs_attention",
+  "ideas",
+  "waiting",
+  "generating",
+  "ready_for_review",
+  "changes_requested",
+  "approved",
+  "scheduled",
+];
 
-  const firstLine = source.split(/\r?\n/).find((line) => line.trim()) ?? source;
-  const clean = firstLine.replace(/^[#*\-\s]+/, "").trim() || firstLine.trim();
-  if (clean.length <= maxLength) {
-    return clean;
+export function groupPostsByStatus(
+  posts: Post[]
+): Partial<Record<ContentUxStatus, Post[]>> {
+  const groups: Partial<Record<ContentUxStatus, Post[]>> = {};
+  for (const post of posts) {
+    const status = deriveContentUxStatus(post).status;
+    if (!groups[status]) {
+      groups[status] = [];
+    }
+    groups[status]!.push(post);
   }
-  return `${clean.slice(0, maxLength - 1).trimEnd()}…`;
+  return groups;
 }
 
 /** Most relevant date for a post: published > scheduled > created. */
@@ -293,13 +381,17 @@ export function getPrimaryDate(
 /** Actions available for a post given its derived status and the viewer's role. */
 export function getAvailableActions(
   post: Post,
-  options: { canAuthorize: boolean }
+  options: {
+    canAuthorize: boolean;
+    capabilities?: WorkspaceCapabilities;
+  }
 ): WorkspaceActionKey[] {
+  const capabilities = options.capabilities ?? DEFAULT_WORKSPACE_CAPABILITIES;
   const status = deriveContentUxStatus(post).status;
   const actions: WorkspaceActionKey[] = [];
 
   if (status === "ideas") {
-    actions.push("approve_idea");
+    actions.push("approve_idea", "reject_idea");
   }
 
   if (status === "ready_for_review") {
@@ -307,17 +399,28 @@ export function getAvailableActions(
   }
 
   if (status === "approved") {
-    if (options.canAuthorize) {
+    // UAT-marked posts never offer publication authorization in Content Workspace.
+    if (options.canAuthorize && !isWorkspaceUatPost(post)) {
       actions.push("authorize_publication");
     }
     actions.push("request_changes");
   }
 
-  if (status === "needs_attention" && isRetryableProductionPost(post)) {
+  if (
+    status === "needs_attention" &&
+    shouldShowWorkspaceRetry(post, capabilities)
+  ) {
     actions.push("retry");
   }
 
-  if (status !== "archived") {
+  const recovery = planWorkspaceRecovery(post, capabilities);
+  // Resume production is strictly restricted to stalled waiting items — NEVER
+  // offered when status is actively `generating`.
+  if (recovery.action === "resume" && status === "waiting") {
+    actions.push("resume_production");
+  }
+
+  if (status !== "archived" && status !== "published") {
     actions.push("archive");
   }
 
@@ -326,21 +429,36 @@ export function getAvailableActions(
 
 export const WORKSPACE_ACTION_LABELS: Record<WorkspaceActionKey, string> = {
   approve_idea: "Approve idea",
+  reject_idea: "Reject idea",
   approve_creative: "Approve creative",
   request_changes: "Request changes",
   authorize_publication: "Authorize publication",
-  retry: "Retry",
+  retry: "Retry production",
+  resume_production: "Resume production",
   archive: "Archive",
 };
+
+/** Prefer compact rows when there is no creative artwork to showcase. */
+export function postHasCreativeMedia(post: Post): boolean {
+  return Boolean(
+    post.image_url || post.branded_video_url || post.video_url
+  );
+}
 
 /** Primary (non-archive) next action label for card display. */
 export function getNextActionLabel(
   post: Post,
-  options: { canAuthorize: boolean }
+  options: {
+    canAuthorize: boolean;
+    capabilities?: WorkspaceCapabilities;
+  }
 ): string | null {
   const status = deriveContentUxStatus(post).status;
   const primary = getAvailableActions(post, options).find(
-    (action) => action !== "archive" && action !== "request_changes"
+    (action) =>
+      action !== "archive" &&
+      action !== "request_changes" &&
+      action !== "reject_idea"
   );
   if (primary) {
     return WORKSPACE_ACTION_LABELS[primary];
@@ -353,7 +471,10 @@ export function getNextActionLabel(
     return "Revision in progress";
   }
   if (status === "waiting" || status === "generating") {
-    return "Production in progress";
+    return "View progress";
+  }
+  if (status === "ready_for_review") {
+    return "Review content";
   }
   if (status === "scheduled") {
     return "Scheduled to publish";

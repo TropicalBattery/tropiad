@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 
 import { ContentWorkspace } from "@/components/workspace/ContentWorkspace";
+import { resolveWorkspaceCapabilities } from "@/lib/content/capabilities";
 import type { Post } from "@/lib/supabase/types";
 
 export const dynamic = "force-dynamic";
@@ -56,7 +57,44 @@ function fixturePosts(): Post[] {
       gate1_status: "approved",
       gate2_status: "pending",
       pipeline_stage: "failed",
-      error_message: "Video production is temporarily unavailable.",
+      error_message:
+        'Veo model "veo-2.0" not found (HTTP 404) — provider retired. Raw stack: TypeError: fetch failed at poll()',
+    },
+    {
+      id: "preview-video-v3",
+      content_type: "Video",
+      concept: "Educational V3 programmatic video (local fixture preview).",
+      caption:
+        "Heat, short trips, and clean terminals — ask an expert at Tropical Battery.",
+      image_url: "/phase3-preview/c-educational-thumb.jpg",
+      video_url: "/phase3-preview/c-educational.mp4",
+      gate1_status: "approved",
+      gate2_status: "pending",
+      pipeline_stage: "ready",
+      media_provider: "programmatic-video-v3",
+      error_message: null,
+    },
+    {
+      id: "preview-published",
+      content_type: "Image",
+      concept: "Island-wide roadside assistance reminder.",
+      caption: "Need a boost? We are closer than you think.",
+      image_url: "/icon.png",
+      gate1_status: "approved",
+      gate2_status: "approved",
+      pipeline_stage: "published",
+      zernio_post_id: "z-preview-1",
+      published_at: now,
+    },
+    {
+      id: "preview-rejected",
+      content_type: "Image",
+      concept: "Expired seasonal concept from a prior campaign week.",
+      caption: "Historical rejected draft retained for audit.",
+      image_url: null,
+      gate1_status: "rejected",
+      gate2_status: "pending",
+      pipeline_stage: "rejected",
     },
   ];
 
@@ -104,6 +142,8 @@ export default function Phase3WorkspacePreviewPage() {
     notFound();
   }
 
+  const capabilities = resolveWorkspaceCapabilities();
+
   return (
     <main className="min-h-screen bg-bg-page p-4 md:p-8">
       <p className="mb-4 text-xs text-text-muted">
@@ -114,6 +154,7 @@ export default function Phase3WorkspacePreviewPage() {
         initialContentRuns={[]}
         companySlug="tropical-battery"
         canAuthorize
+        capabilities={capabilities}
         demoMode
         previewMode
       />

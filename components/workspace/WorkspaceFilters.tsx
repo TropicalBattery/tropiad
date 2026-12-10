@@ -1,6 +1,6 @@
 "use client";
 
-import { format, parseISO } from "date-fns";
+import { addDays, format, parseISO } from "date-fns";
 import { LayoutGrid, List, Search, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -15,23 +15,58 @@ import {
 import {
   isWorkspaceTypeFilter,
   type WorkspaceFilters as Filters,
+  type WorkspaceStatusFilter,
+  type WorkspaceSummaryCounts,
   type WorkspaceViewMode,
 } from "@/lib/content/workspace";
 import { cn } from "@/lib/utils";
+
+const ARCHIVE_STATUS_OPTIONS: Array<{
+  value: "all" | "published" | "rejected" | "archived";
+  label: string;
+}> = [
+  { value: "all", label: "All archived & history" },
+  { value: "published", label: "Published" },
+  { value: "rejected", label: "Rejected" },
+  { value: "archived", label: "Archived" },
+];
 
 type WorkspaceFiltersProps = {
   filters: Filters;
   weeks: string[];
   view: WorkspaceViewMode;
+  summary?: WorkspaceSummaryCounts;
   onChange: (patch: Partial<Filters>) => void;
   onViewChange: (view: WorkspaceViewMode) => void;
   onClear: () => void;
   hasActiveFilters: boolean;
 };
 
-function weekLabel(week: string): string {
+/**
+ * Format a campaign week start (YYYY-MM-DD) as a compact, non-truncating range
+ * such as "Dec 7–13", "Nov 30 – Dec 6", or "Dec 13–19, 2099" when the year
+ * differs from the current calendar year.
+ */
+export function formatCampaignWeekRange(week: string): string {
   try {
-    return `Week of ${format(parseISO(week), "MMM d, yyyy")}`;
+    const start = parseISO(week);
+    if (Number.isNaN(start.getTime())) return week;
+    const end = addDays(start, 6);
+    const sameMonth = start.getMonth() === end.getMonth();
+    const sameYear = start.getFullYear() === end.getFullYear();
+    const currentYear = new Date().getFullYear();
+    const showYear =
+      start.getFullYear() !== currentYear || end.getFullYear() !== currentYear;
+
+    if (sameMonth && sameYear) {
+      const base = `${format(start, "MMM d")}–${format(end, "d")}`;
+      return showYear ? `${base}, ${format(end, "yyyy")}` : base;
+    }
+    if (sameYear) {
+      const base = `${format(start, "MMM d")} – ${format(end, "MMM d")}`;
+      return showYear ? `${base}, ${format(end, "yyyy")}` : base;
+    }
+    return `${format(start, "MMM d, yyyy")} – ${format(end, "MMM d, yyyy")}`;
   } catch {
     return week;
   }
@@ -41,16 +76,48 @@ export function WorkspaceFilters({
   filters,
   weeks,
   view,
+  summary,
   onChange,
   onViewChange,
   onClear,
   hasActiveFilters,
 }: WorkspaceFiltersProps) {
+  const isArchivedStatus =
+    filters.status === "published" ||
+    filters.status === "rejected" ||
+    filters.status === "archived";
+
+  const archiveDropdownValue: "all" | "published" | "rejected" | "archived" =
+    filters.status === "published" ||
+    filters.status === "rejected" ||
+    filters.status === "archived"
+      ? filters.status
+      : "all";
+
+  function handleToggleArchived() {
+    const next = !filters.includeArchived;
+    if (!next && isArchivedStatus) {
+      onChange({ includeArchived: false, status: "active" });
+      return;
+    }
+    onChange({ includeArchived: next });
+  }
+
+  function handleArchiveStatusChange(val: string) {
+    if (val === "all") {
+      onChange({ status: "all" as WorkspaceStatusFilter, includeArchived: true });
+      return;
+    }
+    if (val === "published" || val === "rejected" || val === "archived") {
+      onChange({ status: val, includeArchived: true });
+    }
+  }
+
   return (
-    <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+    <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
       <div className="relative min-w-0 flex-1">
         <Search
-          className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted"
+          className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
           aria-hidden
         />
         <Input
@@ -59,7 +126,7 @@ export function WorkspaceFilters({
           onChange={(event) => onChange({ q: event.target.value })}
           placeholder="Search ideas, captions, platforms…"
           aria-label="Search content"
-          className="pl-9"
+          className="h-9 pl-9 text-sm"
         />
       </div>
 
@@ -72,7 +139,7 @@ export function WorkspaceFilters({
             }
           }}
         >
-          <SelectTrigger className="h-10 w-[130px]" aria-label="Content type">
+          <SelectTrigger className="h-9 w-[124px] text-sm" aria-label="Content type">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -88,16 +155,25 @@ export function WorkspaceFilters({
             value={filters.week}
             onValueChange={(value) => onChange({ week: value })}
           >
-            <SelectTrigger className="h-10 w-[190px]" aria-label="Cycle week">
+            <SelectTrigger
+              className="h-9 w-auto min-w-[185px] whitespace-nowrap text-sm"
+              aria-label="Campaign week"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">All weeks</SelectItem>
-              {weeks.map((week) => (
-                <SelectItem key={week} value={week}>
-                  {weekLabel(week)}
-                </SelectItem>
-              ))}
+              <SelectItem value="all">All campaigns</SelectItem>
+              {weeks.map((week) => {
+                const range = formatCampaignWeekRange(week);
+                const uatSuffix = week >= "2099-01-01" ? " (UAT)" : "";
+                return (
+                  <SelectItem key={week} value={week}>
+                    {week === weeks[0]
+                      ? `Current · ${range}${uatSuffix}`
+                      : `${range}${uatSuffix}`}
+                  </SelectItem>
+                );
+              })}
             </SelectContent>
           </Select>
         ) : null}
@@ -105,23 +181,55 @@ export function WorkspaceFilters({
         <Button
           type="button"
           size="sm"
-          variant={filters.includeArchived ? "secondary" : "ghost"}
+          variant="outline"
           aria-pressed={filters.includeArchived}
-          className="h-10"
-          onClick={() => onChange({ includeArchived: !filters.includeArchived })}
+          className={cn(
+            "h-9 whitespace-nowrap font-normal text-foreground hover:border-foreground/20 hover:bg-muted",
+            filters.includeArchived && "border-foreground/25 bg-muted font-medium"
+          )}
+          onClick={handleToggleArchived}
         >
           Show archived
         </Button>
+
+        {filters.includeArchived ? (
+          <Select
+            value={archiveDropdownValue}
+            onValueChange={handleArchiveStatusChange}
+          >
+            <SelectTrigger
+              className="h-9 w-auto min-w-[175px] whitespace-nowrap text-sm"
+              aria-label="Archived status filter"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {ARCHIVE_STATUS_OPTIONS.map((opt) => {
+                const count =
+                  opt.value === "all"
+                    ? (summary?.byStatus.published ?? 0) +
+                      (summary?.byStatus.rejected ?? 0) +
+                      (summary?.byStatus.archived ?? 0)
+                    : (summary?.byStatus[opt.value] ?? 0);
+                return (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {count > 0 ? `${opt.label} (${count})` : opt.label}
+                  </SelectItem>
+                );
+              })}
+            </SelectContent>
+          </Select>
+        ) : null}
 
         {hasActiveFilters ? (
           <Button
             type="button"
             size="sm"
             variant="ghost"
-            className="h-10"
+            className="h-9 text-muted-foreground hover:text-foreground"
             onClick={onClear}
           >
-            <X aria-hidden />
+            <X className="h-3.5 w-3.5" aria-hidden />
             Clear
           </Button>
         ) : null}
@@ -144,10 +252,10 @@ export function WorkspaceFilters({
               aria-pressed={view === value}
               onClick={() => onViewChange(value)}
               className={cn(
-                "flex h-9 w-9 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tbc-red/30",
+                "flex h-8 w-8 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 view === value
-                  ? "bg-bg-surface-hover text-tbc-red"
-                  : "text-text-muted hover:text-text-primary"
+                  ? "bg-muted text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
               )}
             >
               <Icon className="h-4 w-4" aria-hidden />

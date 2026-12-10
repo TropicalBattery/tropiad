@@ -27,6 +27,27 @@ describe("structured-json", () => {
     expect(result.method).toBe("fenced");
   });
 
+  it("recovers from an unclosed markdown fence (truncated max_tokens shape)", () => {
+    const raw = "```json\n[{\"platform\":\"Instagram\",\"concept\":\"Trip ready\",\"content_type\":\"Image\",\"content_category\":\"educational\",\"suggested_time_tag\":\"morning\"}]";
+    const result = parseStructuredJson<unknown[]>(raw, { expectArray: true });
+    expect(Array.isArray(result.value)).toBe(true);
+    expect(result.value).toHaveLength(1);
+  });
+
+  it("rejects malformed JSON that is not recoverable", () => {
+    expect(() =>
+      parseStructuredJson("{platform: Instagram, concept: nope}", {
+        expectObject: true,
+      })
+    ).toThrow(StructuredJsonError);
+  });
+
+  it("rejects schema mismatch when an array was required", () => {
+    expect(() =>
+      parseStructuredJson('{"concepts":[]}', { expectArray: true })
+    ).toThrow(/Expected a JSON array/i);
+  });
+
   it("handles embedded quotation marks inside strings", () => {
     const raw = JSON.stringify({
       concept: 'Call it the "weekend warrior" pack',

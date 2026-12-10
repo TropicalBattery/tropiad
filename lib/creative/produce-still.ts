@@ -128,14 +128,25 @@ async function loadEligibleProduct(
   const { isLiveUatAllowlistedProductId } = await import(
     "@/lib/live-uat/product-refs"
   );
+  const { isPhase3ControlledUatEnabled } = await import(
+    "@/lib/phase3-uat/controlled"
+  );
+  const { isPhase3ControlledUatAllowlistedSku } = await import(
+    "@/lib/phase3-uat/product-allowlist"
+  );
   const liveUatOverride =
     options?.liveUat === true &&
     isLiveUatAllowlistedProductId(product.id) &&
     product.match_status === "confirmed";
+  const controlledUatOverride =
+    isPhase3ControlledUatEnabled() &&
+    product.match_status === "confirmed" &&
+    isPhase3ControlledUatAllowlistedSku(product.sku);
 
   const eligible =
     (product.active === true && product.match_status === "confirmed") ||
-    liveUatOverride;
+    liveUatOverride ||
+    controlledUatOverride;
   if (!eligible) {
     return {
       product: null,
@@ -145,9 +156,10 @@ async function loadEligibleProduct(
 
   return {
     product,
-    warning: liveUatOverride
-      ? `Live UAT product reference used for confirmed inactive SKU ${product.sku} (production active flag unchanged).`
-      : null,
+    warning:
+      liveUatOverride || controlledUatOverride
+        ? `Controlled UAT product reference used for confirmed inactive SKU ${product.sku} (production active flag unchanged).`
+        : null,
   };
 }
 

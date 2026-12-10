@@ -40,7 +40,14 @@ async function main() {
         useAiBackground: false,
       },
       brandName: "Tropical Battery",
-      primaryColor: "#C8102E",
+      brand: {
+        primary: "#C8102E",
+        secondary: "#111111",
+        accent: "#F5C542",
+        background: "#1A0A0A",
+        textOnDark: "#FFFFFF",
+        textOnLight: "#111111",
+      },
     });
     const file = path.join(out, `carousel-slide-${slide.index}.jpg`);
     fs.writeFileSync(file, result.buffer);

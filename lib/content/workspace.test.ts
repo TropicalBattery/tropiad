@@ -111,6 +111,13 @@ describe("selectWorkspaceBaseline", () => {
     );
     expect(ids).toEqual(["idea", "review", "published", "archived"]);
   });
+
+  it("includes controlled UAT posts when the server flag is passed", () => {
+    const ids = selectWorkspaceBaseline(all, {
+      showControlledUat: true,
+    }).map((post) => post.id);
+    expect(ids).toEqual(["idea", "review", "published", "uat", "uat2"]);
+  });
 });
 
 describe("filterWorkspacePosts", () => {
@@ -240,11 +247,22 @@ describe("sortWorkspacePosts", () => {
 });
 
 describe("getAvailableActions", () => {
-  it("offers approve idea for ideas", () => {
+  it("offers approve and reject idea for ideas", () => {
     expect(getAvailableActions(idea, { canAuthorize: false })).toEqual([
       "approve_idea",
+      "reject_idea",
       "archive",
     ]);
+  });
+
+  it("hides authorize publication for UAT-marked posts", () => {
+    const approvedUat = makePost({
+      gate2_status: "approved",
+      concept: "__PHASE24_VAL_UAT__ Fleet readiness concept",
+    });
+    expect(
+      getAvailableActions(approvedUat, { canAuthorize: true })
+    ).not.toContain("authorize_publication");
   });
 
   it("offers approve creative and request changes for ready_for_review", () => {

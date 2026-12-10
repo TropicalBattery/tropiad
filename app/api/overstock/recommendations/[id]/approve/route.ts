@@ -28,14 +28,29 @@ export async function POST(request: Request, { params }: RouteContext) {
   }
 
   let postCount: number | undefined;
+  let priority: number | undefined;
+  let cooldownOverrideReason: string | undefined;
+  let promotionId: string | undefined;
   try {
     const body = (await request.json().catch(() => ({}))) as {
       post_count?: unknown;
       postCount?: unknown;
+      priority?: unknown;
+      cooldownOverrideReason?: unknown;
+      promotionId?: unknown;
     };
     const raw = body.post_count ?? body.postCount;
     if (raw !== undefined && raw !== null) {
       postCount = typeof raw === "number" ? raw : Number(raw);
+    }
+    if (typeof body.priority === "number" && Number.isFinite(body.priority)) {
+      priority = body.priority;
+    }
+    if (typeof body.cooldownOverrideReason === "string") {
+      cooldownOverrideReason = body.cooldownOverrideReason;
+    }
+    if (typeof body.promotionId === "string") {
+      promotionId = body.promotionId;
     }
   } catch {
     return apiError("Invalid request body.", 400);
@@ -47,7 +62,8 @@ export async function POST(request: Request, { params }: RouteContext) {
       id,
       companyId,
       sessionUser.email ?? null,
-      postCount
+      postCount,
+      { priority, cooldownOverrideReason, promotionId }
     );
 
     return apiSuccess(result, 201);
@@ -56,10 +72,15 @@ export async function POST(request: Request, { params }: RouteContext) {
       const status =
         error.code === "not_found"
           ? 404
-          : error.code === "already_queued"
+          : error.code === "already_queued" || error.code === "cooldown_blocked"
             ? 409
-            : 400;
-      return apiError(error.message, status);
+            : error.code === "expired" || error.code === "validation_failed"
+              ? 422
+              : 400;
+      return apiError(error.message, status, {
+        code: error.code,
+        overridable: error.code === "cooldown_blocked",
+      });
     }
 
     const message =

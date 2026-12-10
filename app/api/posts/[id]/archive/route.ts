@@ -22,8 +22,12 @@ export async function POST(_request: Request, { params }: RouteContext) {
     const { admin, post, companyId, sessionUser } = access;
 
     const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
-    if (isLiveUatPost(post)) {
-      return apiError("Live UAT posts must be managed in /live-uat.", 403);
+    const {
+      isControlledWorkspaceUatPost,
+      liveUatWorkspaceBlockedMessage,
+    } = await import("@/lib/phase3-uat/workspace-access");
+    if (isLiveUatPost(post) && !(await isControlledWorkspaceUatPost(post))) {
+      return apiError(liveUatWorkspaceBlockedMessage("archived"), 403);
     }
 
     const now = new Date().toISOString();

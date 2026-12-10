@@ -1,10 +1,14 @@
 "use client";
 
-import { RefreshCw } from "lucide-react";
+import { Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { ContentCard } from "@/components/workspace/ContentCard";
+import {
+  ContentCard,
+  type WorkspaceProductPhotoSummary,
+  type WorkspacePromotionSummary,
+} from "@/components/workspace/ContentCard";
 import {
   ContentDetailDrawer,
   type WorkspaceActionPayload,
@@ -12,19 +16,34 @@ import {
 import { WorkspaceFilters } from "@/components/workspace/WorkspaceFilters";
 import { WorkspaceSummary } from "@/components/workspace/WorkspaceSummary";
 import { Button } from "@/components/ui/button";
+import type { WorkspaceCapabilities } from "@/lib/content/capabilities";
+import { DEFAULT_WORKSPACE_CAPABILITIES } from "@/lib/content/capabilities";
 import { deriveContentUxStatus } from "@/lib/content/status";
 import {
   DEFAULT_WORKSPACE_FILTERS,
+  WORKSPACE_ACTIVE_SECTION_ORDER,
   buildWorkspaceSummary,
   filterWorkspacePosts,
+  groupPostsByStatus,
   listWorkspaceWeeks,
+  postHasCreativeMedia,
+  resolveDefaultWorkspaceWeek,
   sortWorkspacePosts,
   type WorkspaceActionKey,
   type WorkspaceFilters as Filters,
   type WorkspaceRun,
   type WorkspaceViewMode,
 } from "@/lib/content/workspace";
+import { useCampaignGeneration } from "@/lib/hooks/use-campaign-generation";
 import type { Post } from "@/lib/supabase/types";
+import {
+  CONTENT_UX_STATUS_ORDER,
+  type ContentUxStatus,
+} from "@/lib/content/status";
+import {
+  CampaignProgressPanel,
+  type ScopedCampaignSummary,
+} from "@/components/workspace/CampaignProgressPanel";
 
 type ContentWorkspaceProps = {
   companySlug: string;
@@ -35,6 +54,13 @@ type ContentWorkspaceProps = {
   demoMode?: boolean;
   /** Approver role: may authorize publication. */
   canAuthorize: boolean;
+  /** Server-resolved capability flags — required for hydration-safe actions. */
+  capabilities?: WorkspaceCapabilities;
+  /** Preferred default week (e.g. active controlled UAT campaign week). */
+  defaultPreferredWeek?: string;
+  /** Lightweight display metadata for already-linked product photos & promotions. */
+  initialProductPhotosById?: Record<string, WorkspaceProductPhotoSummary>;
+  initialPromotionsById?: Record<string, WorkspacePromotionSummary>;
   /** Local fixture preview — skip network refresh/poll. */
   previewMode?: boolean;
 };
@@ -49,6 +75,20 @@ type ActionResult = {
 
 const POLL_INTERVAL_MS = 25_000;
 
+const STATUS_SECTION_LABELS: Record<ContentUxStatus, string> = {
+  ideas: "Idea",
+  waiting: "Queued",
+  generating: "In production",
+  ready_for_review: "Ready for review",
+  needs_attention: "Failed",
+  changes_requested: "Changes requested",
+  approved: "Approved",
+  scheduled: "Scheduled",
+  published: "Published",
+  rejected: "Rejected",
+  archived: "Archived",
+};
+
 function actionRequest(
   post: Post,
   action: WorkspaceActionKey,
@@ -61,6 +101,16 @@ function actionRequest(
         url: `${base}/approve`,
         body: { gate: 1 },
         failure: "Failed to approve idea.",
+      };
+    case "reject_idea":
+      return {
+        url: `${base}/reject`,
+        body: {
+          gate: "gate1",
+          reasons: payload?.reasons ?? [],
+          freeText: payload?.feedback ?? "",
+        },
+        failure: "Failed to reject idea.",
       };
     case "approve_creative":
       return {
@@ -82,6 +132,11 @@ function actionRequest(
       };
     case "retry":
       return { url: `${base}/retry-production`, failure: "Failed to retry." };
+    case "resume_production":
+      return {
+        url: `${base}/resume-production`,
+        failure: "Failed to resume production.",
+      };
     case "archive":
       return { url: `${base}/archive`, failure: "Failed to archive." };
     default:
@@ -120,14 +175,27 @@ export function ContentWorkspace({
   initialView = "grid",
   demoMode = false,
   canAuthorize,
+  capabilities: initialCapabilities = DEFAULT_WORKSPACE_CAPABILITIES,
+  defaultPreferredWeek,
+  initialProductPhotosById = {},
+  initialPromotionsById = {},
   previewMode = false,
 }: ContentWorkspaceProps) {
   const [posts, setPosts] = useState<Post[]>(initialPosts);
   const [contentRuns, setContentRuns] =
     useState<WorkspaceRun[]>(initialContentRuns);
+  const [productPhotosById, setProductPhotosById] = useState<
+    Record<string, WorkspaceProductPhotoSummary>
+  >(initialProductPhotosById);
+  const [promotionsById, setPromotionsById] = useState<
+    Record<string, WorkspacePromotionSummary>
+  >(initialPromotionsById);
+  const [capabilities, setCapabilities] =
+    useState<WorkspaceCapabilities>(initialCapabilities);
   const [filters, setFilters] = useState<Filters>(initialFilters);
   const [view, setView] = useState<WorkspaceViewMode>(initialView);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [openFeedbackOnSelect, setOpenFeedbackOnSelect] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -156,6 +224,9 @@ export function ContentWorkspace({
       const payload = (await response.json()) as ApiPayload<{
         posts: Post[];
         contentRuns: WorkspaceRun[];
+        capabilities?: WorkspaceCapabilities;
+        productPhotosById?: Record<string, WorkspaceProductPhotoSummary>;
+        promotionsById?: Record<string, WorkspacePromotionSummary>;
       }>;
 
       if (!response.ok || payload.error || !payload.data) {
@@ -165,6 +236,15 @@ export function ContentWorkspace({
 
       setPosts(payload.data.posts);
       setContentRuns(payload.data.contentRuns);
+      if (payload.data.capabilities) {
+        setCapabilities(payload.data.capabilities);
+      }
+      if (payload.data.productPhotosById) {
+        setProductPhotosById(payload.data.productPhotosById);
+      }
+      if (payload.data.promotionsById) {
+        setPromotionsById(payload.data.promotionsById);
+      }
     } catch {
       setRefreshError("Content could not be loaded.");
     } finally {
@@ -172,6 +252,108 @@ export function ContentWorkspace({
       setIsRefreshing(false);
     }
   }, [companySlug, previewMode]);
+
+  useEffect(() => {
+    const onRefresh = () => {
+      void refresh();
+    };
+    window.addEventListener("tropiad:workspace-refresh", onRefresh);
+    return () => {
+      window.removeEventListener("tropiad:workspace-refresh", onRefresh);
+    };
+  }, [refresh]);
+
+  const {
+    starting: creatingCampaign,
+    progress: campaignProgress,
+    startCampaign,
+    dismissProgress,
+    authorizeIdeationRetry,
+    retryBusy,
+    clientResuming,
+    connectionDegraded,
+    connectionMessage,
+  } = useCampaignGeneration(companySlug, {
+    onIdeasReady: async () => {
+      await refresh();
+      if (defaultPreferredWeek) {
+        setFilters((current) => ({
+          ...current,
+          week: defaultPreferredWeek,
+          includeArchived: false,
+        }));
+      }
+    },
+    enabled: !previewMode && !demoMode,
+  });
+
+  const scopedCampaignSummary = useMemo<ScopedCampaignSummary | undefined>(() => {
+    if (!campaignProgress) return undefined;
+    const runPosts = posts.filter((p) => p.run_id === campaignProgress.runId);
+    let ideasCount = 0;
+    let readyForReviewCount = 0;
+    let imageCount = 0;
+    let carouselCount = 0;
+    let videoCount = 0;
+    for (const p of runPosts) {
+      const ux = deriveContentUxStatus(p).status;
+      if (ux === "ideas") ideasCount += 1;
+      if (ux === "ready_for_review") readyForReviewCount += 1;
+      const t = p.content_type.trim().toLowerCase();
+      if (t === "carousel") carouselCount += 1;
+      else if (t === "video") videoCount += 1;
+      else imageCount += 1;
+    }
+    return {
+      ideasCount,
+      readyForReviewCount,
+      totalCount: runPosts.length,
+      imageCount,
+      carouselCount,
+      videoCount,
+    };
+  }, [campaignProgress, posts]);
+
+  const showCampaignBanner = useMemo(() => {
+    if (!campaignProgress) return false;
+    // Always show active, failed, or stalled progress regardless of week filter.
+    if (!campaignProgress.terminal || campaignProgress.health !== "complete") {
+      return true;
+    }
+    if (filters.week === "all") return true;
+    const runWeek = contentRuns.find(
+      (run) => run.id === campaignProgress.runId
+    )?.week_start;
+    return !runWeek || runWeek === filters.week;
+  }, [campaignProgress, contentRuns, filters.week]);
+
+  const reviewCampaignIdeas = useCallback(
+    (runId: string) => {
+      const runPosts = posts.filter((p) => p.run_id === runId);
+      const hasIdeas = runPosts.some(
+        (p) => deriveContentUxStatus(p).status === "ideas"
+      );
+      const hasReadyForReview = runPosts.some(
+        (p) => deriveContentUxStatus(p).status === "ready_for_review"
+      );
+      const targetStatus = hasIdeas
+        ? "ideas"
+        : hasReadyForReview
+          ? "ready_for_review"
+          : "active";
+      setFilters((current) => ({
+        ...current,
+        status: targetStatus,
+        week:
+          contentRuns.find((run) => run.id === runId)?.week_start ??
+          defaultPreferredWeek ??
+          current.week,
+        includeArchived: false,
+      }));
+      void refresh();
+    },
+    [contentRuns, defaultPreferredWeek, posts, refresh]
+  );
 
   // Archived posts are only fetched on demand.
   const showArchived = filters.includeArchived || filters.status === "archived";
@@ -215,23 +397,51 @@ export function ContentWorkspace({
   }, [hasInFlightWork, refresh, previewMode]);
 
   const summary = useMemo(
-    () => buildWorkspaceSummary(posts, { includeArchived: showArchived }),
-    [posts, showArchived]
+    () =>
+      buildWorkspaceSummary(posts, {
+        includeArchived: showArchived,
+        showControlledUat: capabilities.showControlledUat,
+        filters,
+        runs: contentRuns,
+      }),
+    [posts, showArchived, capabilities.showControlledUat, filters, contentRuns]
   );
   const weeks = useMemo(() => listWorkspaceWeeks(contentRuns), [contentRuns]);
   const visiblePosts = useMemo(
-    () => sortWorkspacePosts(filterWorkspacePosts(posts, filters, contentRuns)),
-    [posts, filters, contentRuns]
+    () =>
+      sortWorkspacePosts(
+        filterWorkspacePosts(posts, filters, contentRuns, capabilities),
+        { prioritizeRunId: campaignProgress?.runId ?? null }
+      ),
+    [posts, filters, contentRuns, capabilities, campaignProgress?.runId]
   );
+  const statusSections = useMemo(() => {
+    const grouped = groupPostsByStatus(visiblePosts);
+    const order =
+      filters.status === "active"
+        ? WORKSPACE_ACTIVE_SECTION_ORDER
+        : CONTENT_UX_STATUS_ORDER;
+    return order
+      .map((status) => ({
+        status,
+        posts: grouped[status] ?? [],
+      }))
+      .filter((section) => section.posts.length > 0);
+  }, [visiblePosts, filters.status]);
+
   const selectedPost = useMemo(
     () => posts.find((post) => post.id === selectedId) ?? null,
     [posts, selectedId]
   );
 
+  const defaultWeek = useMemo(
+    () => resolveDefaultWorkspaceWeek(contentRuns, defaultPreferredWeek),
+    [contentRuns, defaultPreferredWeek]
+  );
   const hasActiveFilters =
     filters.status !== DEFAULT_WORKSPACE_FILTERS.status ||
     filters.type !== "all" ||
-    filters.week !== "all" ||
+    filters.week !== defaultWeek ||
     filters.includeArchived ||
     Boolean(filters.q.trim());
 
@@ -310,28 +520,48 @@ export function ContentWorkspace({
         </div>
       ) : null}
 
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h2 className="font-display text-xl font-semibold text-text-primary">
+          <h2 className="text-xl font-semibold text-foreground">
             Content Workspace
           </h2>
-          <p className="text-sm text-text-muted">
-            Review ideas and creatives, then approve, revise, or publish.
+          <p className="text-sm text-muted-foreground">
+            Manage, review and approve your marketing content.
           </p>
         </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={isRefreshing}
-          onClick={() => void refresh()}
-        >
-          <RefreshCw
-            className={isRefreshing ? "animate-spin" : undefined}
-            aria-hidden
-          />
-          Refresh
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            disabled={creatingCampaign || demoMode || previewMode}
+            onClick={() => {
+              if (!previewMode) void startCampaign();
+            }}
+            title={
+              previewMode
+                ? "Preview fixture — campaign generation is disabled here"
+                : demoMode
+                  ? "Campaign generation is paused in demo mode"
+                  : "Start this week’s content generation run"
+            }
+          >
+            <Plus className="h-4 w-4" aria-hidden />
+            {creatingCampaign ? "Starting campaign…" : "Generate campaign"}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={isRefreshing || previewMode}
+            onClick={() => void refresh()}
+          >
+            <RefreshCw
+              className={isRefreshing ? "animate-spin" : undefined}
+              aria-hidden
+            />
+            Refresh
+          </Button>
+        </div>
       </div>
 
       <WorkspaceSummary
@@ -340,13 +570,35 @@ export function ContentWorkspace({
         onChange={(status) => patchFilters({ status })}
       />
 
+      {showCampaignBanner && campaignProgress ? (
+        <CampaignProgressPanel
+          progress={campaignProgress}
+          companySlug={companySlug}
+          availableRuns={contentRuns}
+          scopedSummary={scopedCampaignSummary}
+          onDismiss={dismissProgress}
+          onAuthorizeIdeationRetry={authorizeIdeationRetry}
+          onReviewIdeas={reviewCampaignIdeas}
+          retryBusy={retryBusy}
+          clientResuming={clientResuming}
+          connectionDegraded={connectionDegraded}
+          connectionMessage={connectionMessage}
+        />
+      ) : null}
+
       <WorkspaceFilters
         filters={filters}
         weeks={weeks}
         view={view}
+        summary={summary}
         onChange={patchFilters}
         onViewChange={setView}
-        onClear={() => setFilters(DEFAULT_WORKSPACE_FILTERS)}
+        onClear={() =>
+          setFilters({
+            ...DEFAULT_WORKSPACE_FILTERS,
+            week: resolveDefaultWorkspaceWeek(contentRuns, defaultPreferredWeek),
+          })
+        }
         hasActiveFilters={hasActiveFilters}
       />
 
@@ -374,12 +626,12 @@ export function ContentWorkspace({
           <p className="font-display text-lg font-semibold text-text-primary">
             {hasActiveFilters
               ? "No content matches these filters."
-              : "No active content yet."}
+              : "No active campaign content yet."}
           </p>
-          <p className="mt-1 text-sm text-text-muted">
+          <p className="mt-1 text-sm text-muted-foreground">
             {hasActiveFilters
-              ? "Try a different status, type, or search."
-              : "New ideas and creatives will appear here as they are produced."}
+              ? "Try a different status, type, or search. Enable Show archived to view published, rejected, or archived content."
+              : "Click Generate campaign to start a new weekly campaign with fresh marketing concepts."}
           </p>
           {hasActiveFilters ? (
             <Button
@@ -387,44 +639,142 @@ export function ContentWorkspace({
               variant="outline"
               size="sm"
               className="mt-4"
-              onClick={() => setFilters(DEFAULT_WORKSPACE_FILTERS)}
+              onClick={() =>
+                setFilters({
+                  ...DEFAULT_WORKSPACE_FILTERS,
+                  week: resolveDefaultWorkspaceWeek(contentRuns, defaultPreferredWeek),
+                })
+              }
             >
               Clear filters
             </Button>
-          ) : null}
+          ) : (
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                disabled={creatingCampaign || demoMode || previewMode}
+                onClick={() => {
+                  if (!previewMode) void startCampaign();
+                }}
+              >
+                <Plus className="h-4 w-4" aria-hidden />
+                {creatingCampaign ? "Starting campaign…" : "Generate campaign"}
+              </Button>
+            </div>
+          )}
         </div>
       ) : (
-        <ul
-          className={
-            view === "grid"
-              ? "grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
-              : "flex flex-col gap-3"
-          }
-        >
-          {visiblePosts.map((post) => (
-            <li key={post.id} className="min-w-0">
-              <ContentCard
-                post={post}
-                layout={view}
-                canAuthorize={canAuthorize}
-                busy={busyId === post.id}
-                onOpen={(item) => setSelectedId(item.id)}
-                onAction={(item, action) => void handleAction(item, action)}
-              />
-            </li>
-          ))}
-        </ul>
+        <div className="space-y-6">
+          {statusSections.map((section) => {
+            const compact = section.posts.filter((post) => !postHasCreativeMedia(post));
+            const media = section.posts.filter((post) => postHasCreativeMedia(post));
+            const useList = view === "list";
+            return (
+              <section key={section.status} className="space-y-3">
+                <h3 className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+                  <span>{STATUS_SECTION_LABELS[section.status]}</span>
+                  <span className="inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground tabular-nums">
+                    {section.posts.length}
+                  </span>
+                </h3>
+                {useList || compact.length > 0 ? (
+                  <ul className="flex flex-col gap-3">
+                    {(useList ? section.posts : compact).map((post) => {
+                      const promoId = (post as Post & { promotion_id?: string | null }).promotion_id;
+                      return (
+                        <li key={post.id} className="min-w-0">
+                          <ContentCard
+                            post={post}
+                            layout="compact"
+                            sectionStatus={section.status}
+                            canAuthorize={canAuthorize}
+                            capabilities={capabilities}
+                            productPhoto={
+                              post.featured_product_id
+                                ? (productPhotosById[post.featured_product_id] ?? null)
+                                : null
+                            }
+                            promotion={
+                              promoId ? (promotionsById[promoId] ?? null) : null
+                            }
+                            busy={busyId === post.id}
+                            onOpen={(item, opts) => {
+                              setOpenFeedbackOnSelect(Boolean(opts?.openFeedback));
+                              setSelectedId(item.id);
+                            }}
+                            onAction={(item, action) =>
+                              void handleAction(item, action)
+                            }
+                          />
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+                {!useList && media.length > 0 ? (
+                  <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                    {media.map((post) => {
+                      const promoId = (post as Post & { promotion_id?: string | null }).promotion_id;
+                      return (
+                        <li key={post.id} className="min-w-0">
+                          <ContentCard
+                            post={post}
+                            layout="grid"
+                            sectionStatus={section.status}
+                            canAuthorize={canAuthorize}
+                            capabilities={capabilities}
+                            productPhoto={
+                              post.featured_product_id
+                                ? (productPhotosById[post.featured_product_id] ?? null)
+                                : null
+                            }
+                            promotion={
+                              promoId ? (promotionsById[promoId] ?? null) : null
+                            }
+                            busy={busyId === post.id}
+                            onOpen={(item, opts) => {
+                              setOpenFeedbackOnSelect(Boolean(opts?.openFeedback));
+                              setSelectedId(item.id);
+                            }}
+                            onAction={(item, action) =>
+                              void handleAction(item, action)
+                            }
+                          />
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+              </section>
+            );
+          })}
+        </div>
       )}
 
       <ContentDetailDrawer
         post={selectedPost}
         open={selectedPost !== null}
+        initialShowFeedback={openFeedbackOnSelect}
+        productPhoto={
+          selectedPost?.featured_product_id
+            ? (productPhotosById[selectedPost.featured_product_id] ?? null)
+            : null
+        }
+        promotion={(() => {
+          const promoId = (
+            selectedPost as (Post & { promotion_id?: string | null }) | null
+          )?.promotion_id;
+          return promoId ? (promotionsById[promoId] ?? null) : null;
+        })()}
         canAuthorize={canAuthorize}
+        capabilities={capabilities}
         demoMode={demoMode}
         busy={selectedPost !== null && busyId === selectedPost.id}
         onOpenChange={(open) => {
           if (!open) {
             setSelectedId(null);
+            setOpenFeedbackOnSelect(false);
           }
         }}
         onAction={handleAction}

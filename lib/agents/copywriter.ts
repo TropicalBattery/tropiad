@@ -19,7 +19,7 @@ import {
   isVideoProductionEnabled,
 } from "@/lib/creative/capabilities";
 import { createAdminClient } from "@/lib/supabase/admin";
-import type { BrandConfig } from "@/lib/supabase/types";
+import type { BrandConfig, Json } from "@/lib/supabase/types";
 import { getRelevantHolidays } from "@/lib/utils/holiday-dates";
 import { formatIndustries } from "@/lib/validations/brand-config-normalize";
 import { parseVisualAudienceProfile } from "@/lib/validations/visual-audience";
@@ -160,6 +160,19 @@ export async function generateCaption(
   const brand = await fetchBrandConfig(companyId);
   const anthropic = getAnthropicClient();
 
+  const { isPhase3ControlledUatEnabled } = await import(
+    "@/lib/phase3-uat/controlled"
+  );
+  const { isLiveUatConcept } = await import("@/lib/live-uat/isolation");
+  if (isPhase3ControlledUatEnabled() || isLiveUatConcept(concept)) {
+    const { consumePhase3ControlledBudget, assertPhase3ClaudeCeiling } =
+      await import("@/lib/phase3-uat/spend");
+    if (isPhase3ControlledUatEnabled()) {
+      consumePhase3ControlledBudget("caption", "Phase 3 controlled UAT caption");
+      assertPhase3ClaudeCeiling(0.05, "Phase 3 controlled UAT caption");
+    }
+  }
+
   const response = await anthropic.messages.create({
     model: CLAUDE_MODEL,
     max_tokens: 1000,
@@ -171,6 +184,15 @@ export async function generateCaption(
       },
     ],
   });
+
+  if (response.usage && isPhase3ControlledUatEnabled()) {
+    const { recordPhase3ClaudeUsage } = await import("@/lib/phase3-uat/spend");
+    recordPhase3ClaudeUsage({
+      inputTokens: response.usage.input_tokens,
+      outputTokens: response.usage.output_tokens,
+      label: "Phase 3 controlled UAT caption",
+    });
+  }
 
   const textBlock = response.content.find((block) => block.type === "text");
   if (!textBlock || textBlock.type !== "text") {
@@ -245,6 +267,20 @@ function buildConceptsSystemPrompt(brand: BrandConfig): string {
           "- Multi-slide Carousel production is disabled — do not emit content_type Carousel. Use Image for multi-panel educational ideas.",
         ]
       : []),
+    ...(() => {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const controlled = require("@/lib/phase3-uat/controlled") as {
+          isPhase3ControlledUatEnabled: () => boolean;
+          phase3ControlledUatMixGuidance: () => string;
+        };
+        return controlled.isPhase3ControlledUatEnabled()
+          ? [controlled.phase3ControlledUatMixGuidance()]
+          : [];
+      } catch {
+        return [];
+      }
+    })(),
     `content_type must be one of: ${allowedContentTypesForPrompt()}.`,
     "content_category must be one of: educational, promotional, engagement.",
     "suggested_time_tag must be one of: morning, midday, evening, anytime.",
@@ -295,8 +331,14 @@ function buildIdeationDemographicContext(
 
 function buildConceptsUserPrompt(
   trendBrief: TrendBrief,
-  rejectionSummary: string
+  rejectionSummary: string,
+  extraOverstockCount = 0
 ): string {
+  const totalCount = 7 + Math.max(0, extraOverstockCount);
+  const countInstruction =
+    extraOverstockCount > 0
+      ? `Generate exactly ${totalCount} on-brand post concepts informed by this trend brief (7 regular weekly concepts + ${extraOverstockCount} additional inventory-driven product concepts at indices 8..${totalCount} as specified in the system instructions).`
+      : "Generate 7 on-brand post concepts informed by this trend brief.";
   const sections = [
     "Trend brief for this week:",
     renderTrendBriefBullets(trendBrief),
@@ -306,7 +348,7 @@ function buildConceptsUserPrompt(
       : "",
     rejectionSummary.trim() ? rejectionSummary.trim() : "",
     "",
-    "Generate 7 on-brand post concepts informed by this trend brief.",
+    countInstruction,
   ];
 
   return sections.filter(Boolean).join("\n");
@@ -386,10 +428,27 @@ function normalizeContentCategory(
   return fallback[index % fallback.length];
 }
 
+export type OverstockSlotInput = {
+  selectionId: string;
+  slotIndex?: number;
+  sku: string;
+  productName: string;
+  sourceRecommendationId: string | null;
+  strategy: {
+    campaign_angle: string;
+    target_audience: string;
+    customer_problem: string;
+    narrative: string;
+  } | null;
+  inventorySnapshot: Record<string, unknown> | null;
+  promotionId: string | null;
+};
+
 export type OverstockIdeationContext = {
   skus: string[];
   productNames: string[];
   postCount: number;
+  claimToken?: string | null;
   strategy?: {
     campaign_angle: string;
     target_audience: string;
@@ -397,76 +456,61 @@ export type OverstockIdeationContext = {
     narrative: string;
   } | null;
   sourceRecommendationId?: string | null;
+  /** Per-concept multi-selection slot details for durable traceability. */
+  slots?: OverstockSlotInput[];
 };
 
 function buildOverstockContext(
-  overstock: OverstockIdeationContext
+  overstock: OverstockIdeationContext,
+  coordinatedSummaryBySku?: Record<string, string>
 ): string {
   if (overstock.skus.length === 0 || overstock.postCount < 1) {
     return "";
   }
 
-  const lines = overstock.skus.map((sku, index) => {
-    const name = overstock.productNames[index]?.trim();
-    return name ? `- ${name} (SKU ${sku})` : `- SKU ${sku}`;
+  const slotList =
+    overstock.slots && overstock.slots.length > 0
+      ? overstock.slots
+      : overstock.skus.map((sku, index) => ({
+          selectionId: "",
+          sku,
+          productName: overstock.productNames[index]?.trim() ?? "",
+          sourceRecommendationId: overstock.sourceRecommendationId ?? null,
+          strategy: overstock.strategy ?? null,
+          inventorySnapshot: null,
+          promotionId: null,
+        }));
+
+  const lines = slotList.map((slot, index) => {
+    const label = slot.productName
+      ? `${slot.productName} (SKU ${slot.sku})`
+      : `SKU ${slot.sku}`;
+    const promo = coordinatedSummaryBySku?.[slot.sku.trim().toUpperCase()];
+    const strategyLine = slot.strategy
+      ? `\n    Angle: ${slot.strategy.campaign_angle} | Audience: ${slot.strategy.target_audience} | Customer need: ${slot.strategy.customer_problem}\n    Narrative: ${slot.strategy.narrative}`
+      : "";
+    const promoLine = promo
+      ? `\n    Coordinated Approved Promotion (combine into THIS SINGLE concept — do NOT create a second separate promo post): ${promo}`
+      : "";
+    return `${index + 1}. ${label}${strategyLine}${promoLine}`;
   });
 
   const total = 7 + overstock.postCount;
 
-  let strategyBlock = "";
-  if (overstock.strategy) {
-    const s = overstock.strategy;
-    strategyBlock = `
-
-Campaign strategy (execute this for the ${overstock.postCount} overstock-featured concept(s)):
-- Campaign angle: ${s.campaign_angle}
-- Target audience: ${s.target_audience}
-- Customer problem to address: ${s.customer_problem}
-- Narrative grounding: ${s.narrative}
-Speak to this audience, address this problem, and execute this campaign angle. Keep the concepts grounded in the narrative above.`;
-  }
-
   return `
 
-Overstock / excess inventory to feature this week -- generate exactly ${overstock.postCount} ADDITIONAL concepts (on top of the normal 7) that specifically feature these products as clearing excess / featured stock. Frame them as timely deals or spotlight posts for inventory that needs to move. Prefer promotional content_category for these overstock concepts.
-Products:
-${lines.join("\n")}${strategyBlock}
+Inventory-driven product spotlights to feature this week -- generate exactly ${overstock.postCount} ADDITIONAL concepts (indices ${8}..${total}, on top of the 7 regular concepts) showcasing these specific products:
+${lines.join("\n")}
 
-For each overstock-featured concept, end with FEATURE_PRODUCT: SKU [exact sku from the list above] so the approved inventory photograph is used. Do not substitute a different SKU.
+Customer-facing messaging rules for these ${overstock.postCount} concepts:
+- Communicate WHY the customer should buy the product (reliability, performance, problem solved, or coordinated approved promotion) — do NOT announce "we have excess inventory" or "overstock clearance" unless an approved promotion explicitly states it.
+- NEVER disclose internal stock quantities, inventory exposure, valuation, or landed cost.
+- NEVER invent discounts, selling prices, or promotional conditions beyond the approved promotion details above.
+- NEVER claim availability "across all branches" or "islandwide" unless branch-level stock data is explicitly supplied; use accurate wording such as "in stock at Tropical Battery" or "check availability at your nearest branch" (or the exact branch condition of an approved promotion).
+- NEVER extrapolate vehicle compatibility claims beyond verified product specifications (e.g. do not add "SUVs", "heavy-duty", or specific makes/models unless explicitly supplied).
+- Every photograph listed in the confirmed product library above is ALREADY CONFIRMED for advertising use (ignore any legacy match notes). When a SKU appears in the confirmed product library above, you MUST use content_type "Image", set creative_brief.production_mode to "protected_product", instruct the visual direction to use the authentic confirmed product photograph as the hero, and end the concept with FEATURE_PRODUCT: SKU [exact sku from the list above]. Do not substitute a different SKU. Only fall back to an educational or lifestyle visual direction when the SKU is NOT listed in the confirmed product library above.
 
-IMPORTANT: Return a JSON array with exactly ${total} concepts total (${7} regular + ${overstock.postCount} overstock-featured).`;
-}
-
-async function getActivePromotions(
-  companyId: string,
-  weekStart: string
-): Promise<string> {
-  const supabase = createAdminClient();
-  const { data } = await supabase
-    .from("promotions")
-    .select(
-      "title, description, discount_type, discount_value, promo_code, start_date, end_date, platforms"
-    )
-    .eq("company_id", companyId)
-    .lte("start_date", weekStart)
-    .gte("end_date", weekStart);
-
-  if (!data || data.length === 0) {
-    return "";
-  }
-
-  const lines = data.map(
-    (promotion) =>
-      `- ${promotion.title}${
-        promotion.description ? `: ${promotion.description}` : ""
-      }${
-        promotion.discount_value ? ` (${promotion.discount_value})` : ""
-      }${
-        promotion.promo_code ? `, code: ${promotion.promo_code}` : ""
-      }, running ${promotion.start_date} to ${promotion.end_date}`
-  );
-
-  return `\n\nActive promotions this week -- ensure at least one post concept promotes each of these:\n${lines.join("\n")}`;
+IMPORTANT: Return a JSON array with exactly ${total} concepts total (7 regular + ${overstock.postCount} inventory-driven product concepts).`;
 }
 
 type CatalogueItem = {
@@ -572,7 +616,7 @@ async function getCatalogueContext(companyId: string): Promise<string> {
 async function getProductLibraryContext(companyId: string): Promise<string> {
   const supabase = createAdminClient();
   // Only confirmed, active photographs are eligible for inventory-specific ads.
-  const { data: photos } = await supabase
+  const { data: activePhotos } = await supabase
     .from("product_photos")
     .select("id, name, description, sku, role")
     .eq("company_id", companyId)
@@ -582,15 +626,62 @@ async function getProductLibraryContext(companyId: string): Promise<string> {
     .order("role", { ascending: true })
     .order("created_at", { ascending: false });
 
+  let photos = activePhotos ?? [];
+
+  // Controlled UAT: include a test-only SKU allowlist without flipping production active flags.
+  try {
+    const { isPhase3ControlledUatEnabled } = await import(
+      "@/lib/phase3-uat/controlled"
+    );
+    const {
+      PHASE3_CONTROLLED_UAT_PRODUCT_SKUS,
+      OVERSTOCK_CONTROLLED_UAT_CANDIDATE_SKUS,
+      isOverstockControlledUatEnabled,
+    } = await import("@/lib/phase3-uat/product-allowlist");
+    if (isPhase3ControlledUatEnabled()) {
+      const allowlistedSkus: string[] = [...PHASE3_CONTROLLED_UAT_PRODUCT_SKUS];
+      if (isOverstockControlledUatEnabled()) {
+        allowlistedSkus.push(...OVERSTOCK_CONTROLLED_UAT_CANDIDATE_SKUS);
+      }
+      const { data: allowlisted } = await supabase
+        .from("product_photos")
+        .select("id, name, description, sku, role")
+        .eq("company_id", companyId)
+        .eq("match_status", "confirmed")
+        .in("sku", allowlistedSkus)
+        .order("role", { ascending: true });
+      const byId = new Map(
+        photos.map((photo) => [photo.id, photo] as const)
+      );
+      for (const photo of allowlisted ?? []) {
+        if (!photo.sku) continue;
+        byId.set(photo.id, {
+          id: photo.id,
+          name: photo.name,
+          description: photo.description,
+          sku: photo.sku,
+          role: photo.role,
+        });
+      }
+      photos = Array.from(byId.values());
+    }
+  } catch {
+    // ignore — fall back to active-only library
+  }
+
   if (!photos || photos.length === 0) {
     return "";
   }
 
+  const { sanitizeConfirmedPhotoDescription } = await import(
+    "@/lib/products/match-inventory"
+  );
   const lines = photos.map((photo) => {
     const skuPart = photo.sku ? `SKU ${photo.sku}` : "SKU unknown";
     const rolePart = photo.role === "primary" ? " [primary]" : "";
-    const desc = photo.description ? `: ${photo.description}` : "";
-    return `- ${skuPart} | "${photo.name}"${rolePart}${desc}`;
+    const cleanDesc = sanitizeConfirmedPhotoDescription(photo.description);
+    const desc = cleanDesc ? `: ${cleanDesc}` : "";
+    return `- ${skuPart} | "${photo.name}" [CONFIRMED PHOTOGRAPH]${rolePart}${desc}`;
   });
 
   return `
@@ -765,17 +856,40 @@ async function resolveFeaturedProductId(
     ...preferred,
   ].filter((value, index, arr) => arr.indexOf(value) === index);
 
+  let controlledUat = false;
+  try {
+    const { isPhase3ControlledUatEnabled } = await import(
+      "@/lib/phase3-uat/controlled"
+    );
+    controlledUat = isPhase3ControlledUatEnabled();
+  } catch {
+    controlledUat = false;
+  }
+  const { isPhase3ControlledUatAllowlistedSku } = await import(
+    "@/lib/phase3-uat/product-allowlist"
+  );
+
   for (const sku of skuCandidates) {
-    const { data: bySku } = await supabase
+    let query = supabase
       .from("product_photos")
-      .select("id, role, match_status, active")
+      .select("id, role, match_status, active, sku")
       .eq("company_id", companyId)
       .eq("sku", sku)
-      .eq("active", true)
       .eq("match_status", "confirmed")
       .order("role", { ascending: true })
       .order("created_at", { ascending: true })
       .limit(5);
+
+    // Production path still requires active. Controlled UAT may resolve allowlisted SKUs while inactive.
+    if (
+      !(
+        controlledUat && isPhase3ControlledUatAllowlistedSku(sku)
+      )
+    ) {
+      query = query.eq("active", true);
+    }
+
+    const { data: bySku } = await query;
 
     const primary =
       bySku?.find((row) => row.role === "primary") ?? bySku?.[0] ?? null;
@@ -813,12 +927,41 @@ export async function generateConcepts(
   runId: string,
   trendBrief: TrendBrief,
   weekStart: string,
-  overstock?: OverstockIdeationContext | null
+  overstock?: OverstockIdeationContext | null,
+  options?: {
+    /** Controlled UAT retry after a failed parse — uses claude_retry budget, not ideation. */
+    budgetKey?: "ideation" | "claude_retry";
+  }
 ): Promise<ConceptResult[]> {
   const brand = await fetchBrandConfig(companyId);
   const anthropic = getAnthropicClient();
   const rejectionSummary = await getRecentRejectionSummary(companyId);
-  const promotionsContext = await getActivePromotions(companyId, weekStart);
+  const {
+    buildCoordinatedPromotionsPromptSection,
+    coordinatePromotionsWithOverstock,
+  } = await import("@/lib/promotions/coordination");
+  const { loadCompanyPromotions } = await import("@/lib/promotions/server");
+  const isUatScope = weekStart >= "2099-01-01";
+  const companyPromotions = await loadCompanyPromotions(companyId, {
+    includeUat: isUatScope,
+  });
+  const hasOverstock =
+    !!overstock && overstock.skus.length > 0 && overstock.postCount > 0;
+  const promoCoordination = coordinatePromotionsWithOverstock({
+    promotions: companyPromotions,
+    overstockSkus: hasOverstock ? overstock.skus : [],
+    referenceDateIso: weekStart,
+    allowLegacyActive: true,
+  });
+  const coordinatedSummaryBySku: Record<string, string> = {};
+  for (const [skuKey, coord] of Object.entries(promoCoordination.coordinatedBySku)) {
+    coordinatedSummaryBySku[skuKey] = coord.summary;
+  }
+  const promotionsContext = buildCoordinatedPromotionsPromptSection({
+    generalPromotions: promoCoordination.generalPromotions,
+    otherProductPromotions: promoCoordination.otherProductPromotions,
+    coordinatedOverstockPromos: Object.values(promoCoordination.coordinatedBySku),
+  });
   const catalogueContext = await getCatalogueContext(companyId);
   const productLibraryContext = await getProductLibraryContext(companyId);
   const profile = parseVisualAudienceProfile(brand.visual_audience_profile);
@@ -828,10 +971,8 @@ export async function generateConcepts(
     companyId,
     demographic
   );
-  const hasOverstock =
-    !!overstock && overstock.skus.length > 0 && overstock.postCount > 0;
   const overstockContext = hasOverstock
-    ? buildOverstockContext(overstock)
+    ? buildOverstockContext(overstock, coordinatedSummaryBySku)
     : "";
   const expectedConceptCount = 7 + (hasOverstock ? overstock.postCount : 0);
 
@@ -850,30 +991,73 @@ export async function generateConcepts(
   }
   systemPrompt += VOICE_OVER_INSTRUCTIONS;
 
+  const { isPhase3ControlledUatEnabled } = await import(
+    "@/lib/phase3-uat/controlled"
+  );
+  const controlledUat = isPhase3ControlledUatEnabled();
+  const budgetKey = options?.budgetKey ?? "ideation";
+  if (controlledUat) {
+    const { consumePhase3ControlledBudget, assertPhase3ClaudeCeiling } =
+      await import("@/lib/phase3-uat/spend");
+    consumePhase3ControlledBudget(
+      budgetKey,
+      budgetKey === "claude_retry"
+        ? "Phase 3 controlled UAT ideation retry"
+        : "Phase 3 controlled UAT ideation"
+    );
+    // Conservative pre-check before the paid call (~$0.25 room required).
+    assertPhase3ClaudeCeiling(0.25, "Phase 3 controlled UAT ideation");
+  }
+
+  // Controlled UAT briefs are large (7 concepts + creative_brief). 2000 tokens
+  // truncates mid-fence; align with Live UAT headroom.
+  const maxTokens = controlledUat
+    ? 8192
+    : overstockContext
+      ? 3000
+      : 2000;
+
   const response = await anthropic.messages.create({
     model: CLAUDE_MODEL,
-    max_tokens: overstockContext ? 3000 : 2000,
+    max_tokens: maxTokens,
     system: systemPrompt,
     messages: [
       {
         role: "user",
-        content: buildConceptsUserPrompt(trendBrief, rejectionSummary),
+        content: buildConceptsUserPrompt(
+          trendBrief,
+          rejectionSummary,
+          hasOverstock ? overstock.postCount : 0
+        ),
       },
     ],
   });
 
   if (response.usage) {
+    const estimatedCostUsd = estimateClaudeCost(
+      response.usage.input_tokens,
+      response.usage.output_tokens
+    );
     await logCostEvent({
       companyId,
       runId,
       provider: "claude",
       model: CLAUDE_MODEL,
-      stepName: "ideation",
-      estimatedCostUsd: estimateClaudeCost(
-        response.usage.input_tokens,
-        response.usage.output_tokens
-      ),
+      stepName:
+        budgetKey === "claude_retry" ? "ideation_retry" : "ideation",
+      estimatedCostUsd,
     });
+    if (controlledUat) {
+      const { recordPhase3ClaudeUsage } = await import("@/lib/phase3-uat/spend");
+      recordPhase3ClaudeUsage({
+        inputTokens: response.usage.input_tokens,
+        outputTokens: response.usage.output_tokens,
+        label:
+          budgetKey === "claude_retry"
+            ? "Phase 3 controlled UAT ideation retry"
+            : "Phase 3 controlled UAT ideation",
+      });
+    }
   }
 
   const textBlock = response.content.find((block) => block.type === "text");
@@ -881,7 +1065,45 @@ export async function generateConcepts(
     throw new Error("Claude returned an empty response.");
   }
 
-  const parsed = parseJsonFromResponse<RawConceptResult[]>(textBlock.text);
+  const rawText = textBlock.text;
+  let rawArtifactPath: string | null = null;
+  if (controlledUat) {
+    const { savePhase3RawArtifact } = await import("@/lib/phase3-uat/artifacts");
+    rawArtifactPath = savePhase3RawArtifact({
+      stage: "ideation",
+      payload: {
+        id: response.id,
+        stop_reason: response.stop_reason,
+        usage: response.usage,
+        content: response.content,
+        text: rawText,
+      },
+      meta: {
+        companyId,
+        runId,
+        budgetKey,
+        model: CLAUDE_MODEL,
+        maxTokens,
+      },
+    });
+  }
+
+  let parsed: RawConceptResult[];
+  try {
+    parsed = parseJsonFromResponse<RawConceptResult[]>(rawText);
+  } catch (parseError) {
+    const enriched = Object.assign(
+      parseError instanceof Error
+        ? parseError
+        : new Error(String(parseError)),
+      {
+        rawArtifactPath,
+        rawTextPreview: rawText.slice(0, 2000),
+        rawText,
+      }
+    );
+    throw enriched;
+  }
   if (!Array.isArray(parsed) || parsed.length === 0) {
     throw new Error("Claude response was not a valid concept array.");
   }
@@ -909,6 +1131,7 @@ export async function generateConcepts(
   const sourceRecommendationId = hasOverstock
     ? (overstock.sourceRecommendationId ?? null)
     : null;
+  const overstockSlots = hasOverstock ? (overstock.slots ?? []) : [];
 
   const postsToInsert = await Promise.all(
     concepts.map(async (item, index) => {
@@ -916,9 +1139,23 @@ export async function generateConcepts(
         item.concept
       );
       const isOverstockExtra = index >= overstockExtraStartIndex;
+      const slotIndex = isOverstockExtra ? index - overstockExtraStartIndex : -1;
+      const slot =
+        slotIndex >= 0
+          ? (overstockSlots[slotIndex] ?? overstockSlots[0] ?? null)
+          : null;
+      const slotSku = slot?.sku ?? (isOverstockExtra ? (overstock?.skus[slotIndex] ?? overstock?.skus[0] ?? null) : null);
+      const coordinatedPromo = slotSku
+        ? promoCoordination.coordinatedBySku[slotSku.trim().toUpperCase()]?.promotion ?? null
+        : null;
+
       const { id: featuredProductId, warning: resolveWarning } =
         await resolveFeaturedProductId(companyId, featuredProductRef, {
-          preferredSkus: isOverstockExtra ? overstock?.skus : undefined,
+          preferredSkus: slotSku
+            ? [slotSku]
+            : isOverstockExtra
+              ? overstock?.skus
+              : undefined,
           isOverstockExtra,
         });
       const voiceOverScript =
@@ -929,8 +1166,8 @@ export async function generateConcepts(
           : null;
 
       const overstockRecommendationId =
-        isOverstockExtra && sourceRecommendationId
-          ? sourceRecommendationId
+        isOverstockExtra
+          ? (slot?.sourceRecommendationId ?? sourceRecommendationId)
           : null;
 
       const conceptWithWarning = resolveWarning
@@ -944,13 +1181,29 @@ export async function generateConcepts(
       }
 
       const brief: CreativeBrief | null = item.creative_brief;
+      let conceptFinal = conceptWithWarning;
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const controlled = require("@/lib/phase3-uat/controlled") as {
+          isPhase3ControlledUatEnabled: () => boolean;
+          phase3ControlledUatMarker: () => string;
+        };
+        if (controlled.isPhase3ControlledUatEnabled()) {
+          const marker = controlled.phase3ControlledUatMarker();
+          if (!conceptFinal.includes(marker)) {
+            conceptFinal = `${marker} ${conceptFinal}`.trim();
+          }
+        }
+      } catch {
+        // ignore
+      }
       return {
         company_id: companyId,
         run_id: runId,
         platform: item.platform,
         content_type: item.content_type,
         content_category: item.content_category,
-        concept: conceptWithWarning,
+        concept: conceptFinal,
         featured_product_id: featuredProductId,
         voice_over_script: voiceOverScript,
         suggested_time_tag: item.suggested_time_tag,
@@ -959,6 +1212,20 @@ export async function generateConcepts(
         pipeline_stage: "ideation",
         hashtags: [] as string[],
         overstock_recommendation_id: overstockRecommendationId,
+        ...(isOverstockExtra
+          ? {
+              overstock_selection_id: slot?.selectionId || null,
+              overstock_sku: slotSku,
+              overstock_slot_index: slot?.slotIndex ?? Math.max(0, index - 7),
+              overstock_inventory_snapshot: (slot?.inventorySnapshot ?? null) as Json | null,
+              overstock_strategy: ((slot?.strategy ?? overstock?.strategy) ?? null) as Json | null,
+              promotion_id: slot?.promotionId ?? coordinatedPromo?.id ?? null,
+              advertised_price:
+                coordinatedPromo?.approved_selling_price != null
+                  ? Number(coordinatedPromo.approved_selling_price)
+                  : null,
+            }
+          : {}),
         ...(brief
           ? {
               creative_brief: brief,
@@ -971,7 +1238,64 @@ export async function generateConcepts(
     })
   );
 
-  let { error: insertError } = await supabase.from("posts").insert(postsToInsert);
+  // Primary path: single-transaction atomic persistence + DB-level claim-token verification
+  // + selection consumption (eliminates TOCTOU race between token check and insert).
+  const { persistRunConceptsAndConsumeOverstock, verifyOverstockClaimToken } =
+    await import("@/lib/overstock/queue");
+  const atomicResult = await persistRunConceptsAndConsumeOverstock({
+    companyId,
+    runId,
+    claimToken: hasOverstock ? overstock?.claimToken ?? null : null,
+    posts: postsToInsert as Array<Record<string, unknown>>,
+  });
+
+  let insertError: { message: string } | null = null;
+
+  if (!atomicResult.usedAtomicRpc) {
+    // Pre-migration fallback ONLY when hardened RPC is not yet deployed:
+    if (hasOverstock && overstock?.claimToken && overstock.slots?.length) {
+      const uniqueSelIds = Array.from(
+        new Set(overstock.slots.map((s) => s.selectionId).filter(Boolean))
+      );
+      const claimCheck = await verifyOverstockClaimToken({
+        companyId,
+        runId,
+        claimToken: overstock.claimToken,
+        selectionIds: uniqueSelIds,
+      });
+      if (!claimCheck.valid) {
+        throw new Error(
+          `Refusing to persist concepts after losing overstock claim ownership: ${claimCheck.reason}`
+        );
+      }
+    }
+
+    ({ error: insertError } = await supabase.from("posts").insert(postsToInsert));
+
+    if (
+      insertError &&
+      /overstock_selection_id|overstock_sku|overstock_slot_index|overstock_inventory_snapshot|overstock_strategy|promotion_id|advertised_price/i.test(
+        insertError.message
+      )
+    ) {
+      // Pre-migration fallback: keep Phase 2 columns, omit closeout additive columns
+      const phase2Rows = postsToInsert.map((row) => {
+        const {
+          overstock_selection_id: _a,
+          overstock_sku: _b,
+          overstock_slot_index: _s,
+          overstock_inventory_snapshot: _c,
+          overstock_strategy: _d,
+          promotion_id: _e,
+          advertised_price: _f,
+          ...rest
+        } = row as Record<string, unknown>;
+        void _a; void _b; void _s; void _c; void _d; void _e; void _f;
+        return rest;
+      });
+      ({ error: insertError } = await supabase.from("posts").insert(phase2Rows as never));
+    }
+  }
 
   if (
     insertError &&

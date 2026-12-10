@@ -55,12 +55,14 @@ export function resolveLayoutGeometry(params: {
         : params.layoutId === "lifestyle_awareness"
           ? "brand_awareness_typo"
           : params.layoutId === "retail_promotion"
-            ? "abstract_energy"
+            ? "fleet_b2b_grid"
             : params.layoutId === "technical_highlight"
               ? "dark_industrial"
-              : seed > 0.65
-                ? "spotlight"
-                : "premium_studio");
+              : params.layoutId === "product_spotlight"
+                ? "warm_retail"
+                : seed > 0.65
+                  ? "spotlight"
+                  : "premium_studio");
 
   if (params.layoutId === "educational_graphic") {
     return {
@@ -102,25 +104,25 @@ export function resolveLayoutGeometry(params: {
       layoutId: params.layoutId,
       canvas: { width, height },
       product: null,
-      logo,
+      logo: {
+        x: width - t.safeRight - t.logoMaxWidth,
+        y: height - Math.max(t.safeBottom, Math.round(height * 0.06)) - t.logoMaxHeight,
+        w: t.logoMaxWidth,
+        h: t.logoMaxHeight,
+      },
       headline: {
         x: t.safeLeft + Math.round(width * 0.04),
-        y: Math.round(height * 0.34),
-        w: Math.round(width * 0.78),
-        h: Math.round(height * 0.28),
+        y: Math.round(height * 0.16),
+        w: Math.round(width * 0.82),
+        h: Math.round(height * 0.22),
       },
       supporting: {
         x: t.safeLeft + Math.round(width * 0.04),
-        y: Math.round(height * 0.64),
+        y: Math.round(height * 0.36),
         w: Math.round(width * 0.7),
-        h: Math.round(height * 0.12),
+        h: Math.round(height * 0.1),
       },
-      cta: {
-        x: t.safeLeft + Math.round(width * 0.04),
-        y: height - t.safeBottom - Math.round(height * 0.08),
-        w: Math.round(width * 0.4),
-        h: Math.round(height * 0.07),
-      },
+      cta: null,
       factPanel: null,
       backgroundStyle: baseBg,
       typographicCampaign: true,
@@ -190,36 +192,64 @@ export function resolveLayoutGeometry(params: {
       h: Math.round(height * 0.1),
     };
   } else if (params.aspectRatio === "4:5") {
-    const textColW = Math.round(width * 0.38);
-    const textX = productLeft ? width - t.safeRight - textColW : t.safeLeft;
-    const productX = productLeft ? t.safeLeft : textX + textColW + t.gutter;
-    const productW = productLeft
-      ? textX - t.gutter - productX
-      : width - t.safeRight - productX;
-    product = {
-      x: productX,
-      y: Math.round(height * 0.2),
-      w: productW,
-      h: Math.round(height * 0.56),
-    };
-    headline = {
-      x: textX,
-      y: Math.round(height * 0.26),
-      w: textColW,
-      h: Math.round(height * 0.2),
-    };
-    supporting = {
-      x: textX,
-      y: Math.round(height * 0.52),
-      w: textColW,
-      h: Math.round(height * 0.14),
-    };
-    cta = {
-      x: textX,
-      y: height - t.safeBottom - Math.round(height * 0.09),
-      w: Math.min(textColW, Math.round(width * 0.34)),
-      h: Math.round(height * 0.065),
-    };
+    if (params.layoutId === "retail_promotion") {
+      // Full-bleed typographic B2B — do not leave a sparse empty product column.
+      product = {
+        x: Math.round(width * 0.08),
+        y: Math.round(height * 0.58),
+        w: Math.round(width * 0.34),
+        h: Math.round(height * 0.2),
+      };
+      headline = {
+        x: t.safeLeft + Math.round(width * 0.04),
+        y: Math.round(height * 0.2),
+        w: width - t.safeLeft - t.safeRight - Math.round(width * 0.04),
+        h: Math.round(height * 0.22),
+      };
+      supporting = {
+        x: t.safeLeft + Math.round(width * 0.04),
+        y: Math.round(height * 0.46),
+        w: Math.round(width * 0.78),
+        h: Math.round(height * 0.12),
+      };
+      cta = {
+        x: Math.round((width - Math.round(width * 0.48)) / 2),
+        y: height - t.safeBottom - t.logoMaxHeight - Math.round(height * 0.1) - t.gutter,
+        w: Math.round(width * 0.48),
+        h: Math.round(height * 0.07),
+      };
+    } else {
+      const textColW = Math.round(width * 0.38);
+      const textX = productLeft ? width - t.safeRight - textColW : t.safeLeft;
+      const productX = productLeft ? t.safeLeft : textX + textColW + t.gutter;
+      const productW = productLeft
+        ? textX - t.gutter - productX
+        : width - t.safeRight - productX;
+      product = {
+        x: productX,
+        y: Math.round(height * 0.2),
+        w: productW,
+        h: Math.round(height * 0.56),
+      };
+      headline = {
+        x: textX,
+        y: Math.round(height * 0.26),
+        w: textColW,
+        h: Math.round(height * 0.2),
+      };
+      supporting = {
+        x: textX,
+        y: Math.round(height * 0.52),
+        w: textColW,
+        h: Math.round(height * 0.14),
+      };
+      cta = {
+        x: textX,
+        y: height - t.safeBottom - Math.round(height * 0.09),
+        w: Math.min(textColW, Math.round(width * 0.34)),
+        h: Math.round(height * 0.065),
+      };
+    }
   } else {
     // 1:1
     if (params.layoutId === "retail_promotion") {
@@ -274,14 +304,20 @@ export function resolveLayoutGeometry(params: {
         h: Math.round(height * 0.07),
       };
     } else {
-      // product_spotlight / technical_highlight — non-overlapping columns
-      const textColW = Math.round(width * 0.36);
+      // product_spotlight / technical_highlight — non-overlapping columns.
+      // Slightly narrower, right-biased text column clears mid-plate props
+      // (e.g. car keys) that sit on the product/copy seam.
+      const textColW = Math.round(width * 0.34);
+      const textPad = Math.round(width * 0.03);
       const textX = productLeft
         ? width - t.safeRight - textColW
         : t.safeLeft;
       const productX = productLeft ? t.safeLeft : textX + textColW + t.gutter;
       const productW = productLeft
-        ? textX - t.gutter - productX
+        ? Math.max(
+            Math.round(width * 0.4),
+            textX - textPad - t.gutter - productX
+          )
         : width - t.safeRight - productX;
       product = {
         x: productX,
@@ -291,15 +327,16 @@ export function resolveLayoutGeometry(params: {
       };
       headline = {
         x: textX,
-        y: Math.round(height * 0.3),
+        y: Math.round(height * 0.24),
         w: textColW,
-        h: Math.round(height * 0.22),
+        h: Math.round(height * 0.16),
       };
+      // Tight under headline on the copy panel (compose masks mid-plate props).
       supporting = {
         x: textX,
-        y: Math.round(height * 0.56),
+        y: Math.round(height * 0.4),
         w: textColW,
-        h: Math.round(height * 0.14),
+        h: Math.round(height * 0.08),
       };
       cta = {
         x: textX,
@@ -332,8 +369,8 @@ export function resolveLayoutGeometry(params: {
     logo:
       params.layoutId === "retail_promotion"
         ? {
-            x: width - t.safeRight - t.logoMaxWidth,
-            y: t.safeTop,
+            x: Math.round((width - t.logoMaxWidth) / 2),
+            y: height - t.safeBottom - t.logoMaxHeight,
             w: t.logoMaxWidth,
             h: t.logoMaxHeight,
           }
@@ -343,6 +380,9 @@ export function resolveLayoutGeometry(params: {
     cta,
     factPanel,
     backgroundStyle: baseBg,
-    textOnLight: baseBg === "clean_light_studio" || baseBg === "minimal_editorial",
+    textOnLight:
+      baseBg === "clean_light_studio" ||
+      baseBg === "minimal_editorial" ||
+      baseBg === "warm_retail",
   };
 }

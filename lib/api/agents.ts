@@ -23,7 +23,16 @@ export function triggerGenerateCaption(post: Post) {
 }
 
 export function triggerGate2Revision(post: Post) {
-  triggerGenerateCaption(post);
+  const isVideoWithCaption =
+    post.content_type.trim().toLowerCase() === "video" &&
+    Boolean((post.caption ?? "").trim());
+
+  // Video revisions run directly through the video pipeline so social-caption
+  // regeneration does not race on pipeline_stage or add Claude cost during
+  // zero-credit caption-only video revisions.
+  if (!isVideoWithCaption) {
+    triggerGenerateCaption(post);
+  }
   void generateVisual(post.id).catch((error) =>
     logAgentError("generateVisual", error)
   );

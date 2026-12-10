@@ -5,9 +5,17 @@ import { format } from "date-fns";
 import { AlertTriangle, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { ContentTypeBadge, PlatformBadge } from "@/components/dashboard/PlatformBadge";
+import {
+  getPostCommercialInfo,
+  type WorkspaceProductPhotoSummary,
+  type WorkspacePromotionSummary,
+} from "@/components/workspace/ContentCard";
+import { RejectionFeedbackModal } from "@/components/dashboard/RejectionFeedbackModal";
 import { PostMedia } from "@/components/workspace/PostMedia";
-import { ProductionProgress } from "@/components/workspace/ProductionProgress";
+import {
+  ProductionProgress,
+  type ProductionProgressUpdatePayload,
+} from "@/components/workspace/ProductionProgress";
 import { WorkspaceStatusBadge } from "@/components/workspace/WorkspaceStatusBadge";
 import {
   AlertDialog,
@@ -22,21 +30,45 @@ import {
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { deriveContentUxStatus } from "@/lib/content/status";
+import type { WorkspaceCapabilities } from "@/lib/content/capabilities";
+import { DEFAULT_WORKSPACE_CAPABILITIES } from "@/lib/content/capabilities";
+import { planWorkspaceRecovery } from "@/lib/content/recovery";
+import {
+  deriveContentUxStatus,
+  type ContentUxStatusView,
+} from "@/lib/content/status";
+import {
+  getTechnicalErrorDetail,
+  getUserFacingErrorSummary,
+} from "@/lib/content/user-errors";
 import {
   WORKSPACE_ACTION_LABELS,
   getAvailableActions,
   getPostHeadline,
+  isWorkspaceUatPost,
   type WorkspaceActionKey,
 } from "@/lib/content/workspace";
+import { stripInternalUatMarkers } from "@/lib/live-uat/isolation";
+import type {
+  PostWithProductionState,
+  VideoExpenditureSummary,
+  VideoRenderJobSnapshot,
+} from "@/lib/production/progress";
 import type { Post } from "@/lib/supabase/types";
 
-export type WorkspaceActionPayload = { feedback?: string };
+export type WorkspaceActionPayload = {
+  feedback?: string;
+  reasons?: string[];
+};
 
 type ContentDetailDrawerProps = {
   post: Post | null;
   open: boolean;
+  initialShowFeedback?: boolean;
+  productPhoto?: WorkspaceProductPhotoSummary | null;
+  promotion?: WorkspacePromotionSummary | null;
   canAuthorize: boolean;
+  capabilities?: WorkspaceCapabilities;
   demoMode?: boolean;
   busy: boolean;
   onOpenChange: (open: boolean) => void;
@@ -73,42 +105,187 @@ function formatDateTime(iso: string | null): string | null {
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <section className="space-y-1.5">
-      <h4 className="micro-label">{label}</h4>
+      <h4 className="text-xs font-medium text-muted-foreground">{label}</h4>
       {children}
     </section>
   );
 }
 
+type VideoProductionMetricsSummary = {
+  engine: string | null;
+  provider: string | null;
+  model: string | null;
+  stage: string | null;
+  estimatedCredits: number | null;
+  actualCredits: number | null;
+  expenditure: VideoExpenditureSummary | null;
+  claudeUsd: number | null;
+  durationSec: number | null;
+  voiceEngine: string | null;
+  revisionMode: string | null;
+};
+
+type StoryboardScenePreview = {
+  sceneNumber: number;
+  title: string;
+  durationSec: number | null;
+  narration: string | null;
+};
+
+function parseStoryboardPreview(raw: unknown): {
+  title: string | null;
+  durationSec: number | null;
+  scenes: StoryboardScenePreview[];
+} | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as {
+    title?: unknown;
+    total_duration_sec?: unknown;
+    duration_sec?: unknown;
+    totalDurationSec?: unknown;
+    scenes?: Array<{
+      scene_number?: unknown;
+      title?: unknown;
+      duration_sec?: unknown;
+      durationSec?: unknown;
+      narration?: unknown;
+    }>;
+  };
+  if (!Array.isArray(obj.scenes) || obj.scenes.length === 0) return null;
+  const scenes: StoryboardScenePreview[] = obj.scenes.map((s, idx) => ({
+    sceneNumber:
+      typeof s.scene_number === "number" ? s.scene_number : idx + 1,
+    title:
+      typeof s.title === "string" && s.title.trim()
+        ? s.title.trim()
+        : `Scene ${idx + 1}`,
+    durationSec:
+      typeof s.duration_sec === "number"
+        ? s.duration_sec
+        : typeof s.durationSec === "number"
+          ? s.durationSec
+          : null,
+    narration:
+      typeof s.narration === "string" && s.narration.trim()
+        ? s.narration.trim()
+        : null,
+  }));
+  const explicitDur =
+    typeof obj.total_duration_sec === "number"
+      ? obj.total_duration_sec
+      : typeof obj.duration_sec === "number"
+        ? obj.duration_sec
+        : typeof obj.totalDurationSec === "number"
+          ? obj.totalDurationSec
+          : null;
+  const computedDur =
+    explicitDur ??
+    scenes.reduce((sum, s) => sum + (s.durationSec ?? 0), 0);
+  return {
+    title: typeof obj.title === "string" ? obj.title : null,
+    durationSec: computedDur > 0 ? Number(computedDur.toFixed(1)) : null,
+    scenes,
+  };
+}
+
 export function ContentDetailDrawer({
   post,
   open,
+  initialShowFeedback = false,
+  productPhoto,
+  promotion,
   canAuthorize,
+  capabilities = DEFAULT_WORKSPACE_CAPABILITIES,
   demoMode = false,
   busy,
   onOpenChange,
   onAction,
 }: ContentDetailDrawerProps) {
-  const [showFeedback, setShowFeedback] = useState(false);
+  const [showFeedback, setShowFeedback] = useState(initialShowFeedback);
   const [feedback, setFeedback] = useState("");
   const [confirming, setConfirming] = useState<WorkspaceActionKey | null>(null);
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [videoMetrics, setVideoMetrics] =
+    useState<VideoProductionMetricsSummary | null>(null);
+  const [liveJob, setLiveJob] = useState<VideoRenderJobSnapshot | null>(null);
+  const [liveUx, setLiveUx] = useState<ContentUxStatusView | null>(null);
 
   const postId = post?.id ?? null;
+  const isVideoPost =
+    (post?.content_type ?? "").trim().toLowerCase() === "video";
+
   useEffect(() => {
-    setShowFeedback(false);
+    setShowFeedback(initialShowFeedback);
     setFeedback("");
     setConfirming(null);
-  }, [postId]);
+    setRejectOpen(false);
+    setVideoMetrics(null);
+    setLiveJob(null);
+    setLiveUx(null);
+  }, [postId, initialShowFeedback]);
+
+  const handleProgressUpdate = (payload: ProductionProgressUpdatePayload) => {
+    setLiveJob(payload.job);
+    if (payload.ux) {
+      setLiveUx(payload.ux);
+    }
+    const m = payload.metrics;
+    const exp =
+      m && typeof m.expenditure === "object" && m.expenditure
+        ? (m.expenditure as Record<string, unknown>)
+        : null;
+    const val =
+      m && typeof m.validation === "object" && m.validation
+        ? (m.validation as Record<string, unknown>)
+        : null;
+    const expenditureSummary = payload.snapshot.expenditure ?? null;
+    setVideoMetrics({
+      engine: payload.engine ?? null,
+      provider: typeof m?.provider === "string" ? m.provider : null,
+      model: typeof m?.model === "string" ? m.model : null,
+      stage: typeof m?.stage === "string" ? m.stage : null,
+      estimatedCredits:
+        expenditureSummary?.estimatedCredits ??
+        (typeof exp?.estimatedKieCredits === "number"
+          ? exp.estimatedKieCredits
+          : null),
+      actualCredits:
+        expenditureSummary?.confirmedCredits ??
+        (typeof exp?.actualKieCredits === "number"
+          ? exp.actualKieCredits
+          : null),
+      expenditure: expenditureSummary,
+      claudeUsd: typeof exp?.claudeUsd === "number" ? exp.claudeUsd : null,
+      durationSec:
+        typeof val?.durationSec === "number" ? val.durationSec : null,
+      voiceEngine: typeof m?.voiceEngine === "string" ? m.voiceEngine : null,
+      revisionMode:
+        typeof m?.revisionMode === "string" ? m.revisionMode : null,
+    });
+  };
 
   if (!post) {
     return null;
   }
 
-  const status = deriveContentUxStatus(post);
-  const actions = getAvailableActions(post, { canAuthorize });
+  const authoritativePost: PostWithProductionState = {
+    ...(post as PostWithProductionState),
+    latest_video_job:
+      liveJob ?? (post as PostWithProductionState).latest_video_job ?? null,
+  };
+  const status = liveUx ?? deriveContentUxStatus(authoritativePost);
+  const actions = getAvailableActions(authoritativePost, {
+    canAuthorize,
+    capabilities,
+  });
   const primaryActions = actions.filter(
-    (action) => action !== "archive" && action !== "request_changes"
+    (action) =>
+      action !== "archive" &&
+      action !== "request_changes" &&
+      action !== "reject_idea"
   );
   const canRequestChanges = actions.includes("request_changes");
+  const canRejectIdea = actions.includes("reject_idea");
   const canArchive = actions.includes("archive");
   const awaitingApprover =
     status.status === "approved" && !canAuthorize;
@@ -162,21 +339,29 @@ export function ContentDetailDrawer({
           <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
           <DialogPrimitive.Content className="fixed inset-y-0 right-0 z-50 flex w-full max-w-xl flex-col border-l border-border-subtle bg-bg-surface shadow-xl duration-200 focus-visible:outline-none data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right">
             <header className="flex items-start gap-3 border-b border-border-subtle p-4">
-              <div className="min-w-0 flex-1 space-y-2">
-                <div className="flex flex-wrap items-center gap-1.5">
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <WorkspaceStatusBadge view={status} />
-                  <ContentTypeBadge contentType={post.content_type} />
-                  <PlatformBadge platform={post.platform} className="px-2 py-0.5" />
+                  <span>{post.platform}</span>
+                  <span aria-hidden>·</span>
+                  <span>{post.content_type}</span>
+                  {post.content_category ? (
+                    <>
+                      <span aria-hidden>·</span>
+                      <span className="capitalize">{post.content_category}</span>
+                    </>
+                  ) : null}
                 </div>
-                <DialogPrimitive.Title className="font-display text-lg font-semibold leading-snug text-text-primary">
-                  {getPostHeadline(post, 140)}
+                <DialogPrimitive.Title className="text-lg font-semibold leading-snug text-foreground">
+                  {getPostCommercialInfo(post, promotion).briefHeadline ??
+                    getPostHeadline(post, 140)}
                 </DialogPrimitive.Title>
-                <DialogPrimitive.Description className="text-sm text-text-muted">
+                <DialogPrimitive.Description className="text-sm text-muted-foreground">
                   {status.description}
                 </DialogPrimitive.Description>
               </div>
               <DialogPrimitive.Close
-                className="rounded-md p-1.5 text-text-muted transition-colors hover:bg-bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tbc-red/30"
+                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 aria-label="Close"
               >
                 <X className="h-4 w-4" />
@@ -184,54 +369,76 @@ export function ContentDetailDrawer({
             </header>
 
             <div className="flex-1 space-y-5 overflow-y-auto p-4">
-              <div className="aspect-[4/3] w-full overflow-hidden rounded-xl border border-border-subtle bg-bg-surface-hover">
-                <PostMedia post={post} controls />
-              </div>
+              {post.image_url || post.branded_video_url || post.video_url ? (
+                <div className="space-y-2">
+                  <div
+                    className={
+                      isVideoPost && (post.branded_video_url || post.video_url)
+                        ? "flex h-[min(54vh,520px)] min-h-[240px] w-full items-center justify-center overflow-hidden rounded-xl border border-border-subtle bg-black"
+                        : "flex min-h-[280px] w-full items-center justify-center overflow-hidden rounded-xl border border-border-subtle bg-muted/40 p-2"
+                    }
+                  >
+                    <PostMedia
+                      post={post}
+                      controls
+                      className={
+                        isVideoPost && (post.branded_video_url || post.video_url)
+                          ? "h-full w-full"
+                          : "max-h-[70vh] w-full"
+                      }
+                    />
+                  </div>
+                  <a
+                    href={
+                      post.branded_video_url ??
+                      post.video_url ??
+                      post.image_url ??
+                      "#"
+                    }
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex text-xs font-medium text-foreground underline-offset-2 hover:underline"
+                  >
+                    Open full artwork
+                  </a>
+                </div>
+              ) : null}
 
-              <ProductionProgress
-                post={post}
-                uxStatus={status.status}
-                demoMode={demoMode}
-              />
-
-              {post.error_message ? (
+              {getUserFacingErrorSummary(post, capabilities) ? (
                 <div
                   role="alert"
                   className="flex items-start gap-2 rounded-lg border border-tbc-red/30 bg-tbc-red-light px-3 py-2.5 text-sm text-tbc-red dark:bg-tbc-red/10"
                 >
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-                  <p className="break-words">{post.error_message}</p>
+                  <div className="space-y-1">
+                    <p className="break-words">
+                      {getUserFacingErrorSummary(post, capabilities)}
+                    </p>
+                    <p className="text-xs opacity-80">
+                      {planWorkspaceRecovery(post, capabilities).reason}
+                    </p>
+                  </div>
                 </div>
               ) : null}
 
-              {post.edit_feedback &&
-              (status.status === "changes_requested" ||
-                post.gate2_status === "edit_requested") ? (
-                <Field label="Requested changes">
-                  <p className="whitespace-pre-wrap text-sm text-text-primary">
-                    {post.edit_feedback}
-                  </p>
-                </Field>
-              ) : null}
-
               {post.concept ? (
-                <Field label="Concept">
-                  <p className="whitespace-pre-wrap text-sm text-text-primary">
-                    {post.concept}
+                <Field label="Marketing concept">
+                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">
+                    {stripInternalUatMarkers(post.concept) || post.concept}
                   </p>
                 </Field>
               ) : null}
 
-              <Field label="Caption">
+              <Field label="Caption & hashtags">
                 {post.caption ? (
-                  <p className="whitespace-pre-wrap text-sm text-text-primary">
+                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">
                     {post.caption}
                   </p>
                 ) : (
-                  <p className="text-sm text-text-muted">No caption yet.</p>
+                  <p className="text-sm text-muted-foreground">No caption yet.</p>
                 )}
                 {post.hashtags?.length ? (
-                  <p className="text-xs text-text-muted">
+                  <p className="text-xs text-muted-foreground">
                     {post.hashtags
                       .map((tag) => (tag.startsWith("#") ? tag : `#${tag}`))
                       .join(" ")}
@@ -239,16 +446,246 @@ export function ContentDetailDrawer({
                 ) : null}
               </Field>
 
-              <dl className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-3">
-                {dates
-                  .filter(([, value]) => value)
-                  .map(([label, value]) => (
-                    <div key={label}>
-                      <dt className="micro-label">{label}</dt>
-                      <dd className="text-text-primary">{value}</dd>
+              {(() => {
+                const info = getPostCommercialInfo(post, promotion);
+                const skuDisplay = info.sku ?? productPhoto?.sku ?? null;
+                const productNameDisplay =
+                  info.productName ?? productPhoto?.name ?? null;
+                if (!info.isOverstock && !info.hasPromotion && !productPhoto) {
+                  return null;
+                }
+                const commercialLabel =
+                  info.isOverstock && info.hasPromotion
+                    ? "Overstock + Promotion"
+                    : info.isOverstock
+                      ? "Overstock"
+                      : info.hasPromotion
+                        ? "Promotion"
+                        : "Featured product";
+                return (
+                  <Field label="Product & promotion">
+                    <div className="flex items-start gap-3 rounded-lg border border-border-subtle bg-muted/30 p-3 text-sm">
+                      {productPhoto?.url ? (
+                        <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-border-subtle bg-bg-surface p-1">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={productPhoto.url}
+                            alt={productNameDisplay ?? "Featured product"}
+                            className="h-full w-full object-contain"
+                          />
+                        </div>
+                      ) : null}
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                            {commercialLabel}
+                          </span>
+                          {info.isUatOffer ? (
+                            <span className="inline-flex items-center rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                              UAT test offer
+                            </span>
+                          ) : null}
+                        </div>
+                        {skuDisplay || productNameDisplay ? (
+                          <p className="text-xs text-muted-foreground">
+                            {skuDisplay ? (
+                              <>
+                                SKU:{" "}
+                                <span className="font-medium text-foreground">
+                                  {skuDisplay}
+                                </span>
+                              </>
+                            ) : null}
+                            {skuDisplay && productNameDisplay ? " · " : ""}
+                            {productNameDisplay ? (
+                              <span className="text-foreground">
+                                {productNameDisplay}
+                              </span>
+                            ) : null}
+                          </p>
+                        ) : null}
+                        {info.quantityAvailable != null ||
+                        info.monthsOfCover != null ? (
+                          <p className="text-xs text-muted-foreground">
+                            {info.quantityAvailable != null
+                              ? `${Math.round(info.quantityAvailable).toLocaleString()} available`
+                              : ""}
+                            {info.quantityAvailable != null &&
+                            info.monthsOfCover != null
+                              ? " · "
+                              : ""}
+                            {info.monthsOfCover != null
+                              ? `${info.monthsOfCover.toFixed(1)} months cover`
+                              : ""}
+                          </p>
+                        ) : null}
+                        {info.promotionTitle || info.advertisedPrice != null ? (
+                          <p className="text-xs text-muted-foreground">
+                            {info.promotionTitle ? (
+                              <span>{info.promotionTitle}</span>
+                            ) : null}
+                            {info.promotionTitle && info.advertisedPrice != null
+                              ? " · "
+                              : ""}
+                            {info.advertisedPrice != null ? (
+                              <span className="font-medium text-foreground">
+                                J${info.advertisedPrice.toLocaleString()}
+                              </span>
+                            ) : null}
+                          </p>
+                        ) : null}
+                        {info.campaignAngle ? (
+                          <p className="text-xs text-muted-foreground">
+                            Angle:{" "}
+                            <span className="text-foreground">
+                              {info.campaignAngle}
+                            </span>
+                          </p>
+                        ) : null}
+                        {info.targetAudience ? (
+                          <p className="text-xs text-muted-foreground">
+                            Audience:{" "}
+                            <span className="text-foreground">
+                              {info.targetAudience}
+                            </span>
+                          </p>
+                        ) : null}
+                      </div>
                     </div>
-                  ))}
-              </dl>
+                  </Field>
+                );
+              })()}
+
+              {post.edit_feedback &&
+              (status.status === "changes_requested" ||
+                post.gate2_status === "edit_requested") ? (
+                <Field label="Revision history">
+                  <p className="whitespace-pre-wrap rounded-lg border border-border-subtle bg-muted/30 p-3 text-sm text-foreground">
+                    {post.edit_feedback}
+                  </p>
+                </Field>
+              ) : null}
+
+              <details
+                open={
+                  status.status === "generating" ||
+                  status.status === "waiting" ||
+                  status.status === "needs_attention" ||
+                  status.status === "changes_requested"
+                }
+                className="rounded-lg border border-border-subtle px-3 py-2.5 text-sm"
+              >
+                <summary className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground">
+                  Production details & timeline
+                </summary>
+                <div className="mt-3 space-y-3">
+                  <ProductionProgress
+                    post={authoritativePost}
+                    uxStatus={status.status}
+                    demoMode={demoMode}
+                    onProgressUpdate={handleProgressUpdate}
+                  />
+                  {isVideoPost ? (() => {
+                    const sb = parseStoryboardPreview(
+                      (post as Post & { video_storyboard?: unknown })
+                        .video_storyboard
+                    );
+                    const providerLabel =
+                      videoMetrics?.provider === "kie.ai" ||
+                      post.media_provider === "cinematic-kie"
+                        ? "Kie.ai · Seedance 1.0 Pro Fast"
+                        : post.media_provider === "programmatic-video-v3"
+                          ? "Programmatic Video V3"
+                          : videoMetrics?.provider ?? post.media_provider ?? "Pending";
+                    const durationVal =
+                      videoMetrics?.durationSec ?? sb?.durationSec ?? null;
+                    const exp = videoMetrics?.expenditure ?? null;
+                    return (
+                      <div className="space-y-2.5 rounded-md border border-border-subtle bg-muted/20 p-2.5 text-xs">
+                        <dl className="grid grid-cols-2 gap-2">
+                          <div>
+                            <dt className="text-muted-foreground">Provider & model</dt>
+                            <dd className="font-medium text-foreground">{providerLabel}</dd>
+                          </div>
+                          {durationVal != null ? (
+                            <div>
+                              <dt className="text-muted-foreground">Duration</dt>
+                              <dd className="font-medium text-foreground">{durationVal}s</dd>
+                            </div>
+                          ) : null}
+                          {exp ? (
+                            <div>
+                              <dt className="text-muted-foreground">Kie.ai credits</dt>
+                              <dd className="font-medium tabular-nums text-foreground">
+                                {exp.confirmedCredits} confirmed /{" "}
+                                {exp.estimatedCredits} est. ({exp.completedClips}/
+                                {exp.totalClips} clips)
+                                {exp.reconciliationPending
+                                  ? " · Pending reconciliation"
+                                  : ""}
+                              </dd>
+                            </div>
+                          ) : videoMetrics?.estimatedCredits != null ||
+                            videoMetrics?.actualCredits != null ? (
+                            <div>
+                              <dt className="text-muted-foreground">Kie.ai credits</dt>
+                              <dd className="font-medium tabular-nums text-foreground">
+                                {videoMetrics.actualCredits ?? 0} confirmed /{" "}
+                                {videoMetrics.estimatedCredits ?? 64} est.
+                              </dd>
+                            </div>
+                          ) : null}
+                          {videoMetrics?.voiceEngine ? (
+                            <div>
+                              <dt className="text-muted-foreground">Voiceover</dt>
+                              <dd className="font-medium text-foreground">
+                                {videoMetrics.voiceEngine === "kokoro"
+                                  ? "Kokoro (local)"
+                                  : videoMetrics.voiceEngine}
+                              </dd>
+                            </div>
+                          ) : null}
+                        </dl>
+                        {sb ? (
+                          <div className="space-y-1 border-t border-border-subtle pt-2">
+                            <p className="font-medium text-foreground">
+                              Storyboard{sb.title ? `: ${sb.title}` : ""}
+                            </p>
+                            <ol className="space-y-1 text-muted-foreground">
+                              {sb.scenes.map((scene) => (
+                                <li key={scene.sceneNumber}>
+                                  <span className="font-medium text-foreground">
+                                    {scene.sceneNumber}. {scene.title}
+                                  </span>
+                                  {scene.durationSec != null
+                                    ? ` (${scene.durationSec}s)`
+                                    : ""}
+                                  {scene.narration ? ` — ${scene.narration}` : ""}
+                                </li>
+                              ))}
+                            </ol>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })() : null}
+                  <dl className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-3">
+                    {dates
+                      .filter(([, value]) => value)
+                      .map(([label, value]) => (
+                        <div key={label}>
+                          <dt className="text-muted-foreground">{label}</dt>
+                          <dd className="font-medium text-foreground">{value}</dd>
+                        </div>
+                      ))}
+                  </dl>
+                  {getTechnicalErrorDetail(post) ? (
+                    <p className="whitespace-pre-wrap break-words rounded-md border border-border-subtle bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
+                      {getTechnicalErrorDetail(post)}
+                    </p>
+                  ) : null}
+                </div>
+              </details>
 
               {showFeedback ? (
                 <div className="space-y-2 rounded-lg border border-border-subtle p-3">
@@ -292,7 +729,12 @@ export function ContentDetailDrawer({
                   Demo mode: publication authorization is disabled.
                 </p>
               ) : null}
-              {awaitingApprover ? (
+              {status.status === "approved" && isWorkspaceUatPost(post) ? (
+                <p className="text-xs text-text-muted">
+                  Creative approved. Social publishing stays blocked for this
+                  controlled UAT campaign.
+                </p>
+              ) : awaitingApprover ? (
                 <p className="text-xs text-text-muted">
                   Creative approved. An approver must authorize publication.
                 </p>
@@ -308,6 +750,16 @@ export function ContentDetailDrawer({
                     {WORKSPACE_ACTION_LABELS[action]}
                   </Button>
                 ))}
+                {canRejectIdea ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => setRejectOpen(true)}
+                  >
+                    {WORKSPACE_ACTION_LABELS.reject_idea}
+                  </Button>
+                ) : null}
                 {canRequestChanges && !showFeedback ? (
                   <Button
                     type="button"
@@ -334,6 +786,28 @@ export function ContentDetailDrawer({
           </DialogPrimitive.Content>
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
+
+      <RejectionFeedbackModal
+        open={rejectOpen}
+        onOpenChange={(next) => {
+          if (!busy) {
+            setRejectOpen(next);
+          }
+        }}
+        gate="gate1"
+        hasVisual={Boolean(post.image_url || post.branded_video_url || post.video_url)}
+        isSubmitting={busy}
+        onConfirm={async (reasons, freeText) => {
+          const ok = await onAction(post, "reject_idea", {
+            reasons,
+            feedback: freeText,
+          });
+          if (ok) {
+            setRejectOpen(false);
+            onOpenChange(false);
+          }
+        }}
+      />
 
       <AlertDialog
         open={confirming !== null}

@@ -1,94 +1,102 @@
-import sharp from "sharp";
-
+import { composeAdvertisement } from "@/lib/creative/compose";
 import type { CarouselSlideBrief } from "@/lib/creative/carousel/types";
-import { escapeSvgText as escapeXml } from "@/lib/creative/svg";
+import { stripInternalUatMarkers } from "@/lib/live-uat/isolation";
+import type {
+  AspectRatio,
+  BrandPalette,
+  LayoutId,
+} from "@/lib/creative/types";
 
-const SIZE = 1080;
-
-function wrapLines(text: string, maxChars: number, maxLines: number): string[] {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  const lines: string[] = [];
-  let current = "";
-  for (const word of words) {
-    const next = current ? `${current} ${word}` : word;
-    if (next.length > maxChars && current) {
-      lines.push(current);
-      current = word;
-      if (lines.length >= maxLines) break;
-    } else {
-      current = next;
-    }
-  }
-  if (current && lines.length < maxLines) lines.push(current);
-  return lines.slice(0, maxLines);
-}
-
-/**
- * Programmatic branded carousel slide (Sharp + SVG).
- * Does not require AI generation per slide.
- */
-export async function composeCarouselSlide(params: {
+export type ComposeCarouselSlideParams = {
   slide: CarouselSlideBrief;
   brandName?: string;
-  primaryColor?: string;
-  accentColor?: string;
+  brand?: BrandPalette;
+  logoBuffer?: Buffer | null;
   productImageBuffer?: Buffer | null;
-}): Promise<{ buffer: Buffer; width: number; height: number }> {
-  const brand = params.brandName ?? "Tropical Battery";
-  const primary = params.primaryColor ?? "#0B3D2E";
-  const accent = params.accentColor ?? "#F5C542";
-  const headlineLines = wrapLines(params.slide.headline, 22, 3);
-  const supportLines = wrapLines(params.slide.supportingText ?? "", 36, 3);
+  productHasTransparency?: boolean;
+  layoutId?: LayoutId;
+  aspectRatio?: AspectRatio;
+  seasonalAccent?: string | null;
+  /** Optional AI/lifestyle plate composited under typography (product still Sharp-composited). */
+  backgroundImageBuffer?: Buffer | null;
+};
 
-  const headlineSvg = headlineLines
-    .map(
-      (line, i) =>
-        `<text x="72" y="${280 + i * 64}" font-size="52" font-weight="700" fill="#FFFFFF" font-family="Arial, Helvetica, sans-serif">${escapeXml(line)}</text>`
-    )
-    .join("");
+/**
+ * Compose a branded carousel slide via the Phase 2 advertisement compositor.
+ * Strips internal UAT markers from all customer-facing text before render.
+ */
+export async function composeCarouselSlide(
+  params: ComposeCarouselSlideParams
+): Promise<{
+  buffer: Buffer;
+  width: number;
+  height: number;
+  warnings: string[];
+}> {
+  const brandName = params.brandName ?? "Tropical Battery";
+  const brand: BrandPalette = params.brand ?? {
+    primary: "#C8102E",
+    secondary: "#111111",
+    accent: "#F5C542",
+    background: "#1A0A0A",
+    textOnDark: "#FFFFFF",
+    textOnLight: "#111111",
+  };
 
-  const supportSvg = supportLines
-    .map(
-      (line, i) =>
-        `<text x="72" y="${520 + i * 40}" font-size="28" fill="#E8F5E9" font-family="Arial, Helvetica, sans-serif">${escapeXml(line)}</text>`
-    )
-    .join("");
-
+  const headline =
+    stripInternalUatMarkers(params.slide.headline) || brandName;
+  const supporting = stripInternalUatMarkers(params.slide.supportingText);
   const cta =
-    params.slide.role === "cta" && params.slide.ctaText
-      ? `<rect x="72" y="860" width="360" height="72" rx="8" fill="${accent}" />
-         <text x="252" y="908" text-anchor="middle" font-size="28" font-weight="700" fill="${primary}" font-family="Arial, Helvetica, sans-serif">${escapeXml(params.slide.ctaText)}</text>`
-      : "";
+    params.slide.role === "cta"
+      ? stripInternalUatMarkers(params.slide.ctaText) || "Find a branch"
+      : null;
 
-  const svg = `<?xml version="1.0" encoding="UTF-8"?>
-<svg width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="${primary}"/>
-      <stop offset="100%" stop-color="#06261C"/>
-    </linearGradient>
-  </defs>
-  <rect width="100%" height="100%" fill="url(#bg)"/>
-  <rect x="0" y="0" width="16" height="100%" fill="${accent}"/>
-  <text x="72" y="96" font-size="26" font-weight="600" fill="${accent}" font-family="Arial, Helvetica, sans-serif">${escapeXml(brand)}</text>
-  <text x="72" y="140" font-size="18" fill="#A7D7C5" font-family="Arial, Helvetica, sans-serif">Slide ${params.slide.index + 1} · ${escapeXml(params.slide.role)}</text>
-  ${headlineSvg}
-  ${supportSvg}
-  ${cta}
-</svg>`;
+  const layoutId: LayoutId =
+    params.layoutId ??
+    (params.slide.role === "cta"
+      ? "retail_promotion"
+      : params.productImageBuffer
+        ? "product_spotlight"
+        : "seasonal_campaign");
 
-  let base = sharp(Buffer.from(svg)).png();
+  const aspectRatio: AspectRatio = params.aspectRatio ?? "1:1";
 
-  if (params.productImageBuffer) {
-    const product = await sharp(params.productImageBuffer)
-      .resize(360, 360, { fit: "inside" })
-      .png()
-      .toBuffer();
-    base = sharp(await base.toBuffer()).composite([
-      { input: product, top: 640, left: 660 },
-    ]);
-  }
+  const composed = await composeAdvertisement({
+    layoutId,
+    aspectRatio,
+    brand,
+    logoBuffer: params.logoBuffer ?? null,
+    companyName: brandName,
+    text: {
+      headline,
+      supportingText: supporting || null,
+      callToAction: cta,
+    },
+    product: params.productImageBuffer
+      ? {
+          buffer: params.productImageBuffer,
+          hasTransparency: params.productHasTransparency ?? true,
+          mimeType: "image/png",
+        }
+      : null,
+    backgroundImageBuffer: params.backgroundImageBuffer ?? null,
+    backgroundOverride: params.backgroundImageBuffer
+      ? undefined
+      : params.slide.role === "intro" || params.slide.role === "cta"
+        ? "seasonal_holiday"
+        : undefined,
+    variationSeed: (params.slide.index + 1) / 10,
+    seasonalAccent: params.seasonalAccent ?? brand.accent,
+  });
 
-  const buffer = await base.jpeg({ quality: 88 }).toBuffer();
-  return { buffer, width: SIZE, height: SIZE };
+  const hardErrors = composed.warnings
+    .filter((w) => w.severity === "error")
+    .map((w) => w.message);
+
+  return {
+    buffer: composed.buffer,
+    width: composed.width,
+    height: composed.height,
+    warnings: hardErrors,
+  };
 }

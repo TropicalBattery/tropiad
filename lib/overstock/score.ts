@@ -59,6 +59,8 @@ export type ScoringCandidate = {
   product_name: string;
   category: string | null;
   quantity_available: number;
+  /** Total inventory position including transit/bond/port/clearing (distinct from local available). */
+  stock_position?: number;
   months_of_cover: number;
   excess_units: number;
   excess_value_local: number;

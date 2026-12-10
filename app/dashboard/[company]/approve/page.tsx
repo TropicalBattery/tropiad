@@ -1,13 +1,21 @@
 import { ClientLayout } from "@/components/layout/ClientLayout";
 import { ContentWorkspace } from "@/components/workspace/ContentWorkspace";
 import { hasPermission } from "@/lib/auth/permissions";
+import { resolveWorkspaceCapabilities } from "@/lib/content/capabilities";
 import {
   parseWorkspaceFilters,
+  resolveDefaultWorkspaceWeek,
   selectWorkspaceBaseline,
   sortWorkspacePosts,
   type WorkspaceRun,
 } from "@/lib/content/workspace";
+import {
+  getActiveControlledUatWeekStart,
+  isPhase3ControlledUatEnabled,
+} from "@/lib/phase3-uat/controlled";
+import { attachLatestVideoJobsToPosts } from "@/lib/production/video-job-state";
 import { getCompanyPageContext } from "@/lib/data/company-page";
+import { withSupabaseTransientRetry } from "@/lib/supabase/resilience";
 import { createAdminClient } from "@/lib/supabase/server";
 import type { Post } from "@/lib/supabase/types";
 
@@ -41,26 +49,45 @@ export default async function ClientApprovePage({
   const { sessionUser, company, pendingApprovalCount } =
     await getCompanyPageContext(params.company);
   const admin = createAdminClient();
+  const capabilities = resolveWorkspaceCapabilities();
+
+  let postsQuery = admin
+    .from("posts")
+    .select("*")
+    .eq("company_id", company.id)
+    .order("created_at", { ascending: false })
+    .limit(500);
+
+  // Live UAT posts stay on /live-uat unless local controlled workspace visibility is on.
+  if (!capabilities.showControlledUat) {
+    postsQuery = postsQuery
+      .not("concept", "ilike", "%__PHASE23_LIVE_UAT__%")
+      .not("concept", "ilike", "%__PHASE24_VAL_UAT__%");
+  } else {
+    postsQuery = postsQuery.not("concept", "ilike", "%__PHASE23_LIVE_UAT__%");
+  }
 
   const [postsResult, runsResult] = await Promise.all([
-    admin
-      .from("posts")
-      .select("*")
-      .eq("company_id", company.id)
-      // Live UAT posts are managed only via /live-uat.
-      .not("concept", "ilike", "%__PHASE23_LIVE_UAT__%")
-      .not("concept", "ilike", "%__PHASE24_VAL_UAT__%")
-      .order("created_at", { ascending: false })
-      .limit(500),
-    admin
-      .from("content_runs")
-      .select("id, week_start, status")
-      .eq("company_id", company.id)
-      .order("week_start", { ascending: false })
-      .limit(104),
+    withSupabaseTransientRetry(async () => await postsQuery, {
+      label: "approvePage.posts",
+    }),
+    withSupabaseTransientRetry(
+      async () =>
+        await admin
+          .from("content_runs")
+          .select("id, week_start, status")
+          .eq("company_id", company.id)
+          .order("week_start", { ascending: false })
+          .limit(104),
+      { label: "approvePage.runs" }
+    ),
   ]);
 
   const contentRuns = (runsResult.data ?? []) as WorkspaceRun[];
+
+  const defaultPreferredWeek = isPhase3ControlledUatEnabled()
+    ? getActiveControlledUatWeekStart()
+    : undefined;
 
   const filters = parseWorkspaceFilters({
     ...searchParams,
@@ -69,15 +96,105 @@ export default async function ClientApprovePage({
   const legacyRun = contentRuns.find((run) => run.id === searchParams.run);
   if (legacyRun && filters.week === "all") {
     filters.week = legacyRun.week_start;
+  } else if (!searchParams.week && filters.week === "all") {
+    // Default to the current (newest) campaign after generation — not all history.
+    filters.week = resolveDefaultWorkspaceWeek(contentRuns, defaultPreferredWeek);
   }
 
   const includeArchived =
     filters.includeArchived || filters.status === "archived";
+  const rawPosts = (postsResult.data ?? []) as Post[];
+  const enrichedPosts = await attachLatestVideoJobsToPosts(
+    admin as unknown as import("@supabase/supabase-js").SupabaseClient,
+    rawPosts
+  );
   const posts = sortWorkspacePosts(
-    selectWorkspaceBaseline((postsResult.data ?? []) as Post[], {
+    selectWorkspaceBaseline(enrichedPosts, {
       includeArchived,
+      showControlledUat: capabilities.showControlledUat,
     })
   );
+
+  // Lightweight read-only display metadata for already-linked product photos & promotions
+  const photoIds = Array.from(
+    new Set(
+      posts
+        .map((p) => p.featured_product_id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0)
+    )
+  );
+  const promoIds = Array.from(
+    new Set(
+      posts
+        .map((p) => (p as Post & { promotion_id?: string | null }).promotion_id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0)
+    )
+  );
+
+  const [photosRes, promosRes] = await Promise.all([
+    photoIds.length > 0
+      ? admin
+          .from("product_photos")
+          .select("id, name, sku, photo_url, optimized_url")
+          .eq("company_id", company.id)
+          .in("id", photoIds)
+      : Promise.resolve({ data: [] }),
+    promoIds.length > 0
+      ? admin
+          .from("promotions")
+          .select("id, title, is_uat, approved_selling_price, currency")
+          .eq("company_id", company.id)
+          .in("id", promoIds)
+      : Promise.resolve({ data: [] }),
+  ]);
+
+  const productPhotosById: Record<
+    string,
+    { id: string; name: string; sku: string | null; url: string | null }
+  > = {};
+  for (const row of (photosRes.data ?? []) as Array<{
+    id: string;
+    name: string;
+    sku: string | null;
+    photo_url: string | null;
+    optimized_url: string | null;
+  }>) {
+    productPhotosById[row.id] = {
+      id: row.id,
+      name: row.name,
+      sku: row.sku,
+      url: row.optimized_url || row.photo_url || null,
+    };
+  }
+
+  const promotionsById: Record<
+    string,
+    {
+      id: string;
+      title: string;
+      isUat: boolean;
+      approvedSellingPrice: number | null;
+      currency: string;
+    }
+  > = {};
+  for (const row of (promosRes.data ?? []) as Array<{
+    id: string;
+    title: string;
+    is_uat?: boolean | null;
+    approved_selling_price?: number | null;
+    currency?: string | null;
+  }>) {
+    promotionsById[row.id] = {
+      id: row.id,
+      title: row.title,
+      isUat: Boolean(row.is_uat),
+      approvedSellingPrice:
+        row.approved_selling_price != null
+          ? Number(row.approved_selling_price)
+          : null,
+      currency: row.currency || "JMD",
+    };
+  }
 
   return (
     <ClientLayout
@@ -94,6 +211,10 @@ export default async function ClientApprovePage({
         initialView={searchParams.view === "list" ? "list" : "grid"}
         demoMode={process.env.TROPIAD_DEMO_MODE === "true"}
         canAuthorize={hasPermission(sessionUser, "publication.authorize")}
+        capabilities={capabilities}
+        defaultPreferredWeek={defaultPreferredWeek}
+        initialProductPhotosById={productPhotosById}
+        initialPromotionsById={promotionsById}
       />
     </ClientLayout>
   );

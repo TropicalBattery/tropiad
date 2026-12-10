@@ -89,7 +89,10 @@ export async function POST(request: Request, { params }: RouteContext) {
 
     const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
     if (isLiveUatPost(post)) {
-      return apiError("Live UAT posts cannot be authorized for publication.", 403);
+      return apiError(
+        "Publication authorization is blocked for UAT campaigns. Review creatives in Content Workspace; social publishing stays disabled.",
+        403
+      );
     }
 
     if (post.gate2_status !== "approved") {
@@ -110,6 +113,22 @@ export async function POST(request: Request, { params }: RouteContext) {
       return apiError(
         `Cannot authorize publication while publishing is disabled. ${demoAutomationPausedMessage()}`,
         403
+      );
+    }
+
+    const { validatePostAtCheckpoint } = await import(
+      "@/lib/overstock/validation"
+    );
+    const validation = await validatePostAtCheckpoint({
+      post,
+      checkpoint: "publication_authorization",
+      persistHold: true,
+    });
+    if (validation.blocked) {
+      return apiError(
+        `Publication authorization blocked — content placed on hold: ${validation.summary}`,
+        409,
+        { validation }
       );
     }
 

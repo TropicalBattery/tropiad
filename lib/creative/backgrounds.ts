@@ -8,7 +8,9 @@ export type BackgroundStyleId =
   | "minimal_editorial"
   | "seasonal_holiday"
   | "brand_awareness_typo"
-  | "edu_infographic";
+  | "edu_infographic"
+  | "warm_retail"
+  | "fleet_b2b_grid";
 
 export function renderBackgroundSvg(params: {
   width: number;
@@ -144,6 +146,41 @@ export function renderBackgroundSvg(params: {
         <rect x="${width * 0.06}" y="${height * 0.14}" width="${width * 0.12}" height="4" fill="${primary}"/>
       `;
       break;
+    case "warm_retail":
+      body = `
+        <defs>
+          <radialGradient id="wr" cx="42%" cy="28%" r="78%">
+            <stop offset="0%" stop-color="#F7F1E8"/>
+            <stop offset="55%" stop-color="#E8DFD2"/>
+            <stop offset="100%" stop-color="#D4C4B0"/>
+          </radialGradient>
+          <linearGradient id="surface" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#CDBBA5" stop-opacity="0"/>
+            <stop offset="100%" stop-color="#B79F86" stop-opacity="0.55"/>
+          </linearGradient>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#wr)"/>
+        <rect x="0" y="${height * 0.62}" width="${width}" height="${height * 0.38}" fill="url(#surface)"/>
+      `;
+      break;
+    case "fleet_b2b_grid":
+      body = `
+        <defs>
+          <linearGradient id="fb" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#0B1220"/>
+            <stop offset="100%" stop-color="#1A2333"/>
+          </linearGradient>
+          <pattern id="finegrid" width="40" height="40" patternUnits="userSpaceOnUse">
+            <path d="M40 0H0V40" fill="none" stroke="${warm}" stroke-opacity="0.14" stroke-width="1"/>
+          </pattern>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#fb)"/>
+        <rect width="100%" height="100%" fill="url(#finegrid)"/>
+        <rect x="${width * 0.06}" y="${height * 0.12}" width="${width * 0.014}" height="${height * 0.42}" fill="${warm}"/>
+        <rect x="${width * 0.06}" y="${height * 0.72}" width="${width * 0.22}" height="3" fill="${primary}" fill-opacity="0.9"/>
+        <text x="${width * 0.08}" y="${height * 0.68}" fill="${warm}" fill-opacity="0.55" font-family="Arial, Helvetica, sans-serif" font-size="${Math.round(height * 0.028)}" font-weight="700">FLEET SUPPLY</text>
+      `;
+      break;
     case "premium_studio":
     default:
       body = `
@@ -155,7 +192,6 @@ export function renderBackgroundSvg(params: {
           </radialGradient>
         </defs>
         <rect width="100%" height="100%" fill="url(#ps)"/>
-        <ellipse cx="${width * 0.72}" cy="${height * 0.18}" rx="${width * 0.22}" ry="${height * 0.12}" fill="${primary}" fill-opacity="0.12"/>
       `;
       break;
   }

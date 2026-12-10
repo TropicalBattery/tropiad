@@ -30,9 +30,20 @@ function stripBom(text: string): string {
   return text.replace(/^\uFEFF/, "").trim();
 }
 
-function extractFenced(text: string): string | null {
-  const match = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  return match?.[1]?.trim() ?? null;
+/**
+ * Extract fenced JSON. Supports closed fences and truncated open fences
+ * (common when max_tokens cuts mid-response after ```json).
+ */
+export function extractFenced(text: string): string | null {
+  const closed = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (closed?.[1]?.trim()) {
+    return closed[1].trim();
+  }
+  const open = text.match(/```(?:json)?\s*([\s\S]*)$/i);
+  if (open?.[1]?.trim()) {
+    return open[1].trim();
+  }
+  return null;
 }
 
 /** Find the first balanced JSON value starting at `[` or `{`. */

@@ -26,26 +26,45 @@ const STATUS_QUEUED = "queued";
 const DEFAULT_REC_POST_COUNT = 1;
 
 export class OverstockApproveError extends Error {
-  readonly code: "not_found" | "invalid_state" | "already_queued";
+  readonly code:
+    | "not_found"
+    | "invalid_state"
+    | "already_queued"
+    | "expired"
+    | "cooldown_blocked"
+    | "validation_failed";
+  readonly overridable?: boolean;
 
   constructor(
     message: string,
-    code: "not_found" | "invalid_state" | "already_queued"
+    code:
+      | "not_found"
+      | "invalid_state"
+      | "already_queued"
+      | "expired"
+      | "cooldown_blocked"
+      | "validation_failed",
+    options?: { overridable?: boolean }
   ) {
     super(message);
     this.name = "OverstockApproveError";
     this.code = code;
+    this.overridable = options?.overridable;
   }
 }
+
+export type ApproveOverstockOptions = {
+  priority?: number;
+  cooldownOverrideReason?: string | null;
+  promotionId?: string | null;
+  isUat?: boolean;
+};
 
 export type ApproveOverstockResult = {
   queuedSelectionId: string;
   recommendation: OverstockRecommendation;
   warning?: string;
 };
-
-const QUEUE_SUPERSEDE_WARNING =
-  "another selection was already queued and will be superseded as latest";
 
 function strategyFromAiReview(
   aiReview: unknown
@@ -112,7 +131,8 @@ export async function approveOverstockRecommendation(
   recommendationId: string,
   companyId: string,
   approverEmail?: string | null,
-  postCount?: number
+  postCount?: number,
+  options?: ApproveOverstockOptions
 ): Promise<ApproveOverstockResult> {
   const resolvedPostCount =
     postCount === undefined || postCount === null
@@ -135,7 +155,7 @@ export async function approveOverstockRecommendation(
   const { data: recommendation, error: loadError } = await admin
     .from("overstock_selections")
     .select(
-      "id, company_id, skus, post_count, status, source_type, opportunity_score, rank, product_group, selection_reason, eligibility_status, inventory_snapshot, analysis_generated_at, ai_review, consumed_by_run_id"
+      "id, company_id, skus, post_count, status, source_type, opportunity_score, rank, product_group, selection_reason, eligibility_status, inventory_snapshot, analysis_generated_at, ai_review, consumed_by_run_id, created_at"
     )
     .eq("id", recommendationId)
     .eq("company_id", companyId)
@@ -166,11 +186,47 @@ export async function approveOverstockRecommendation(
     );
   }
 
+  const {
+    computeExpiryIso,
+    DEFAULT_SELECTION_PRIORITY,
+    isIsoExpired,
+    loadOverstockPolicyConfig,
+    OVERSTOCK_SOURCE_TYPE_UAT_QUEUE,
+  } = await import("@/lib/overstock/config");
+  const policy = await loadOverstockPolicyConfig();
+
+  // Enforce 7-day recommendation validity window
+  if (
+    isIsoExpired(
+      null,
+      recommendation.analysis_generated_at ?? recommendation.created_at,
+      policy.recommendationValidityDays
+    )
+  ) {
+    throw new OverstockApproveError(
+      `Recommendation has expired (older than ${policy.recommendationValidityDays} days). Re-run inventory analysis before approving.`,
+      "expired"
+    );
+  }
+
+  const skus = Array.isArray(recommendation.skus) ? recommendation.skus : [];
+  if (skus.length === 0) {
+    throw new OverstockApproveError(
+      "Recommendation has no SKUs to queue.",
+      "invalid_state"
+    );
+  }
+
+  const isUat = Boolean(options?.isUat);
+  const queueSourceType = isUat
+    ? OVERSTOCK_SOURCE_TYPE_UAT_QUEUE
+    : SOURCE_TYPE_MANUAL_QUEUE;
+
   const { data: existingLinkedQueue, error: linkedError } = await admin
     .from("overstock_selections")
     .select("id")
     .eq("company_id", companyId)
-    .eq("source_type", SOURCE_TYPE_MANUAL_QUEUE)
+    .eq("source_type", queueSourceType)
     .eq("status", STATUS_QUEUED)
     .eq("source_recommendation_id", recommendationId)
     .limit(1)
@@ -189,29 +245,55 @@ export async function approveOverstockRecommendation(
     );
   }
 
-  const { data: otherQueued, error: otherQueuedError } = await admin
-    .from("overstock_selections")
-    .select("id")
-    .eq("company_id", companyId)
-    .eq("source_type", SOURCE_TYPE_MANUAL_QUEUE)
-    .eq("status", STATUS_QUEUED)
-    .limit(1)
-    .maybeSingle();
+  // SKU-level duplicate & cooldown check across batches, queues, active concepts, and recent posts
+  const { evaluateSkuDuplicateStatus, loadDuplicateCheckInputs } = await import(
+    "@/lib/overstock/duplicates"
+  );
+  const {
+    evaluateInventoryAndOfferValidation,
+    loadLiveInventoryValidationSnapshot,
+  } = await import("@/lib/overstock/validation");
 
-  if (otherQueuedError) {
-    throw new Error(
-      `Failed to check pending manual queue: ${otherQueuedError.message}`
-    );
-  }
+  const dupInputs = await loadDuplicateCheckInputs(
+    companyId,
+    policy.repeatCooldownDays
+  );
 
-  const warning = otherQueued ? QUEUE_SUPERSEDE_WARNING : undefined;
+  for (const sku of skus) {
+    const dup = evaluateSkuDuplicateStatus({
+      sku,
+      existingSelections: dupInputs.selections,
+      existingPosts: dupInputs.posts,
+      cooldownDays: policy.repeatCooldownDays,
+      validityDays: policy.recommendationValidityDays,
+      isUat,
+      overrideReason: options?.cooldownOverrideReason ?? null,
+    });
+    if (dup.blocked) {
+      throw new OverstockApproveError(
+        dup.reason ?? `SKU ${sku} cannot be approved due to an active queue, campaign, or cooldown.`,
+        dup.kind === "recent_published_cooldown"
+          ? "cooldown_blocked"
+          : "already_queued",
+        { overridable: dup.overridable }
+      );
+    }
 
-  const skus = Array.isArray(recommendation.skus) ? recommendation.skus : [];
-  if (skus.length === 0) {
-    throw new OverstockApproveError(
-      "Recommendation has no SKUs to queue.",
-      "invalid_state"
-    );
+    // Live inventory & freshness checkpoint validation at approval/queueing
+    const inv = await loadLiveInventoryValidationSnapshot(sku);
+    const val = evaluateInventoryAndOfferValidation({
+      checkpoint: "overstock_queueing",
+      sku,
+      isOverstockPost: true,
+      inventory: inv,
+      maxStaleHours: policy.inventoryMaxStaleHours,
+    });
+    if (val.blocked) {
+      throw new OverstockApproveError(
+        `Inventory validation failed for ${sku}: ${val.summary}`,
+        "validation_failed"
+      );
+    }
   }
 
   const campaignStrategy = strategyFromAiReview(recommendation.ai_review);
@@ -230,20 +312,67 @@ export async function approveOverstockRecommendation(
     );
   }
 
-  const { data: queued, error: insertError } = await admin
+  const expiresAt = computeExpiryIso(
+    new Date(),
+    policy.recommendationValidityDays
+  );
+  const priority =
+    typeof options?.priority === "number" && Number.isFinite(options.priority)
+      ? Math.max(1, Math.min(1000, Math.round(options.priority)))
+      : DEFAULT_SELECTION_PRIORITY;
+
+  const fullQueueInsert = {
+    company_id: companyId,
+    skus,
+    post_count: resolvedPostCount,
+    status: STATUS_QUEUED,
+    source_type: queueSourceType,
+    created_by_email: approverEmail ?? null,
+    source_recommendation_id: recommendationId,
+    campaign_strategy: campaignStrategy,
+    inventory_snapshot: recommendation.inventory_snapshot ?? null,
+    opportunity_score: recommendation.opportunity_score ?? null,
+    expires_at: expiresAt,
+    priority,
+    is_uat: isUat,
+    ...(options?.promotionId ? { promotion_id: options.promotionId } : {}),
+    ...(options?.cooldownOverrideReason?.trim()
+      ? {
+          cooldown_override_reason: options.cooldownOverrideReason.trim(),
+          cooldown_overridden_by: approverEmail ?? null,
+        }
+      : {}),
+  };
+
+  let { data: queued, error: insertError } = await admin
     .from("overstock_selections")
-    .insert({
-      company_id: companyId,
-      skus,
-      post_count: resolvedPostCount,
-      status: STATUS_QUEUED,
-      source_type: SOURCE_TYPE_MANUAL_QUEUE,
-      created_by_email: approverEmail ?? null,
-      source_recommendation_id: recommendationId,
-      campaign_strategy: campaignStrategy,
-    })
+    .insert(fullQueueInsert)
     .select("id")
     .single();
+
+  if (
+    insertError &&
+    /expires_at|priority|is_uat|cooldown_override|promotion_id/i.test(
+      insertError.message
+    )
+  ) {
+    ({ data: queued, error: insertError } = await admin
+      .from("overstock_selections")
+      .insert({
+        company_id: companyId,
+        skus,
+        post_count: resolvedPostCount,
+        status: STATUS_QUEUED,
+        source_type: queueSourceType,
+        created_by_email: approverEmail ?? null,
+        source_recommendation_id: recommendationId,
+        campaign_strategy: campaignStrategy,
+        inventory_snapshot: recommendation.inventory_snapshot ?? null,
+        opportunity_score: recommendation.opportunity_score ?? null,
+      })
+      .select("id")
+      .single());
+  }
 
   if (insertError || !queued) {
     throw new Error(
@@ -258,7 +387,6 @@ export async function approveOverstockRecommendation(
       status: STATUS_APPROVED,
       consumed_by_run_id: recommendation.consumed_by_run_id ?? null,
     }),
-    ...(warning ? { warning } : {}),
   };
 }
 
@@ -273,6 +401,7 @@ function buildInventorySnapshot(
     excess_units: item.excess_units,
     months_of_cover: item.months_of_cover,
     quantity_available: item.quantity_available,
+    stock_position: item.stock_position ?? item.quantity_available,
     annual_demand_units: item.annual_demand_units,
     avg_monthly_last_3m: item.avg_monthly_last_3m,
     units_sold_last_30d: item.units_sold_last_30d,
@@ -469,8 +598,17 @@ export async function runOverstockAnalysis(
     return [];
   }
 
+  const { computeExpiryIso, loadOverstockPolicyConfig } = await import(
+    "@/lib/overstock/config"
+  );
+  const policy = await loadOverstockPolicyConfig();
+  const expiresAt = computeExpiryIso(
+    analysisGeneratedAt,
+    policy.recommendationValidityDays
+  );
+
   const admin = createAdminClient();
-  const rows = toPersist.map(({ item, rank, eligibility_status }) => ({
+  const baseRows = toPersist.map(({ item, rank, eligibility_status }) => ({
     company_id: companyId,
     skus: [item.sku],
     post_count: DEFAULT_REC_POST_COUNT,
@@ -487,12 +625,21 @@ export async function runOverstockAnalysis(
     created_by_email: generatedByEmail ?? null,
   }));
 
-  const { data: inserted, error } = await admin
+  let { data: inserted, error } = await admin
     .from("overstock_selections")
-    .insert(rows)
+    .insert(baseRows.map((r) => ({ ...r, expires_at: expiresAt })))
     .select(
       "id, eligibility_status, skus, opportunity_score, rank, product_group, selection_reason, inventory_snapshot"
     );
+
+  if (error && /expires_at/i.test(error.message)) {
+    ({ data: inserted, error } = await admin
+      .from("overstock_selections")
+      .insert(baseRows)
+      .select(
+        "id, eligibility_status, skus, opportunity_score, rank, product_group, selection_reason, inventory_snapshot"
+      ));
+  }
 
   if (error) {
     throw new Error(`Failed to persist overstock analysis: ${error.message}`);

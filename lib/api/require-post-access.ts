@@ -5,9 +5,13 @@ import {
   type AppPermission,
 } from "@/lib/auth/permissions";
 import { isAllowedAppRole } from "@/lib/auth/roles";
-import { getSessionUser, type SessionUser } from "@/lib/auth/session";
+import { getSessionUserResult, type SessionUser } from "@/lib/auth/session";
 import { getSingleCompanyId } from "@/lib/config/single-company";
 import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  isTransientNetworkError,
+  withSupabaseTransientRetry,
+} from "@/lib/supabase/resilience";
 import type { Post } from "@/lib/supabase/types";
 
 export type PostAccessOk = {
@@ -36,12 +40,24 @@ function unauthorizedMembership(): PostAccessErr {
 /**
  * Authenticated session + verified tenant membership + post ownership.
  * Company access comes from user_roles membership, then pinned company binding.
+ * Distinguishes transient Supabase/network errors (503) from missing auth (401).
  */
 export async function requirePostMutationAccess(
   postId: string,
   permission?: AppPermission
 ): Promise<PostAccessOk | PostAccessErr> {
-  const sessionUser = await getSessionUser();
+  const sessionRes = await getSessionUserResult();
+  if (sessionRes.status === "unavailable") {
+    return {
+      ok: false,
+      response: apiError(
+        "Temporary database/auth connectivity interruption. Please retry in a moment.",
+        503
+      ),
+    };
+  }
+  const sessionUser =
+    sessionRes.status === "authenticated" ? sessionRes.user : null;
   if (!sessionUser || !isAllowedAppRole(sessionUser.role)) {
     return { ok: false, response: apiError("Unauthorized.", 401) };
   }
@@ -71,14 +87,20 @@ export async function requirePostMutationAccess(
 
   const admin = createAdminClient();
 
-  const { data: post, error } = await admin
-    .from("posts")
-    .select("*")
-    .eq("id", postId)
-    .maybeSingle();
+  const { data: post, error } = await withSupabaseTransientRetry(
+    async () =>
+      await admin.from("posts").select("*").eq("id", postId).maybeSingle(),
+    { label: `requirePostMutationAccess.post(${postId})` }
+  );
 
   if (error) {
-    return { ok: false, response: apiError(error.message, 500) };
+    return {
+      ok: false,
+      response: apiError(
+        error.message,
+        isTransientNetworkError(error) ? 503 : 500
+      ),
+    };
   }
 
   if (!post) {
@@ -108,7 +130,18 @@ export async function requireAppSession(
   | { ok: true; sessionUser: SessionUser; companyId: string }
   | PostAccessErr
 > {
-  const sessionUser = await getSessionUser();
+  const sessionRes = await getSessionUserResult();
+  if (sessionRes.status === "unavailable") {
+    return {
+      ok: false,
+      response: apiError(
+        "Temporary database/auth connectivity interruption. Please retry in a moment.",
+        503
+      ),
+    };
+  }
+  const sessionUser =
+    sessionRes.status === "authenticated" ? sessionRes.user : null;
   if (!sessionUser || !isAllowedAppRole(sessionUser.role)) {
     return { ok: false, response: apiError("Unauthorized.", 401) };
   }

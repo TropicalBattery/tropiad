@@ -18,13 +18,21 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { ProductPhoto } from "@/lib/supabase/types";
+import type { EnrichedProductPhoto } from "@/lib/products/overstock-review";
 import { cn } from "@/lib/utils";
 
 type ProductPhotoLibraryProps = {
   companySlug: string;
+  initialFilter?: MatchFilter;
 };
 
-type MatchFilter = "all" | "suggested" | "ambiguous" | "unmatched" | "confirmed";
+type MatchFilter =
+  | "all"
+  | "overstock_priority"
+  | "suggested"
+  | "ambiguous"
+  | "unmatched"
+  | "confirmed";
 type ViewMode = "grid" | "table";
 type PageSize = 24 | 48 | "all";
 
@@ -103,10 +111,13 @@ function skuLabel(photo: ProductPhoto): string {
   return "No SKU";
 }
 
-export function ProductPhotoLibrary({ companySlug }: ProductPhotoLibraryProps) {
+export function ProductPhotoLibrary({
+  companySlug,
+  initialFilter = "all",
+}: ProductPhotoLibraryProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bulkInputRef = useRef<HTMLInputElement>(null);
-  const [photos, setPhotos] = useState<ProductPhoto[]>([]);
+  const [photos, setPhotos] = useState<EnrichedProductPhoto[]>([]);
   const [loading, setLoading] = useState(true);
   const [adding, setAdding] = useState(false);
   const [showAddForm, setShowAddForm] = useState(false);
@@ -117,7 +128,7 @@ export function ProductPhotoLibrary({ companySlug }: ProductPhotoLibraryProps) {
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [matchFilter, setMatchFilter] = useState<MatchFilter>("all");
+  const [matchFilter, setMatchFilter] = useState<MatchFilter>(initialFilter);
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [pageSize, setPageSize] = useState<PageSize>(24);
   const [page, setPage] = useState(1);
@@ -137,9 +148,9 @@ export function ProductPhotoLibrary({ companySlug }: ProductPhotoLibraryProps) {
   const loadPhotos = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await fetch(apiBase);
+      const response = await fetch(`${apiBase}?includeOverstock=true`);
       const payload = (await response.json()) as {
-        data: ProductPhoto[] | null;
+        data: EnrichedProductPhoto[] | null;
         error: string | null;
       };
 
@@ -176,6 +187,7 @@ export function ProductPhotoLibrary({ companySlug }: ProductPhotoLibraryProps) {
   const statusCounts = useMemo(() => {
     const counts = {
       total: photos.length,
+      overstockPriority: 0,
       suggested: 0,
       ambiguous: 0,
       unmatched: 0,
@@ -185,6 +197,9 @@ export function ProductPhotoLibrary({ companySlug }: ProductPhotoLibraryProps) {
       inactive: 0,
     };
     for (const photo of photos) {
+      if (photo.overstock?.isOverstockPriority) {
+        counts.overstockPriority += 1;
+      }
       if (photo.match_status in counts) {
         counts[photo.match_status as keyof typeof counts] += 1;
       }
@@ -203,7 +218,9 @@ export function ProductPhotoLibrary({ companySlug }: ProductPhotoLibraryProps) {
   const filteredPhotos = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return photos.filter((photo) => {
-      if (matchFilter !== "all" && photo.match_status !== matchFilter) {
+      if (matchFilter === "overstock_priority") {
+        if (!photo.overstock?.isOverstockPriority) return false;
+      } else if (matchFilter !== "all" && photo.match_status !== matchFilter) {
         return false;
       }
       if (!needle) {
@@ -217,6 +234,8 @@ export function ProductPhotoLibrary({ companySlug }: ProductPhotoLibraryProps) {
         photo.original_filename,
         photo.original_storage_path,
         photo.match_status,
+        photo.overstock?.inventoryDescription,
+        photo.overstock?.sku,
       ]
         .filter(Boolean)
         .join(" ")
@@ -415,7 +434,11 @@ export function ProductPhotoLibrary({ companySlug }: ProductPhotoLibraryProps) {
 
       if (payload.data) {
         setPhotos((current) =>
-          current.map((item) => (item.id === photo.id ? payload.data! : item))
+          current.map((item) =>
+            item.id === photo.id
+              ? { ...payload.data!, overstock: item.overstock }
+              : item
+          )
         );
       }
     } catch (error) {
@@ -485,7 +508,11 @@ export function ProductPhotoLibrary({ companySlug }: ProductPhotoLibraryProps) {
       }
       if (payload.data) {
         setPhotos((current) =>
-          current.map((item) => (item.id === photo.id ? payload.data! : item))
+          current.map((item) =>
+            item.id === photo.id
+              ? { ...payload.data!, overstock: item.overstock }
+              : item
+          )
         );
       }
       toast.success(`Role set to ${role}.`);
@@ -709,6 +736,11 @@ export function ProductPhotoLibrary({ companySlug }: ProductPhotoLibraryProps) {
     label: string;
     count: number;
   }> = [
+    {
+      key: "overstock_priority",
+      label: "Overstock priority",
+      count: statusCounts.overstockPriority,
+    },
     { key: "all", label: "All", count: statusCounts.total },
     { key: "suggested", label: "Suggested", count: statusCounts.suggested },
     { key: "ambiguous", label: "Ambiguous", count: statusCounts.ambiguous },
@@ -985,6 +1017,46 @@ export function ProductPhotoLibrary({ companySlug }: ProductPhotoLibraryProps) {
                         {skuLabel(photo)}
                       </p>
 
+                      {photo.overstock ? (
+                        <div className="space-y-1 rounded-md border border-amber-200 bg-amber-50/70 p-1.5 text-[11px] dark:border-amber-900/50 dark:bg-amber-950/30">
+                          {photo.overstock.uatCandidateLabel ? (
+                            <span className="inline-block rounded bg-[#CC2B2B] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
+                              {photo.overstock.uatCandidateLabel}
+                            </span>
+                          ) : null}
+                          <p
+                            className="truncate font-medium text-slate-800 dark:text-slate-100"
+                            title={photo.overstock.inventoryDescription}
+                          >
+                            {photo.overstock.inventoryDescription}
+                          </p>
+                          <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-slate-600 tabular-nums dark:text-slate-300">
+                            <span>
+                              Stock:{" "}
+                              <strong>
+                                {Math.round(
+                                  photo.overstock.quantityAvailable
+                                ).toLocaleString()}
+                              </strong>
+                            </span>
+                            <span>
+                              MoC:{" "}
+                              <strong>
+                                {photo.overstock.monthsOfCover.toFixed(1)}m
+                              </strong>
+                            </span>
+                            {photo.overstock.opportunityScore != null ? (
+                              <span>
+                                Score:{" "}
+                                <strong>
+                                  {photo.overstock.opportunityScore}/100
+                                </strong>
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                      ) : null}
+
                       <div className="flex flex-wrap gap-1">
                         <span
                           className={cn(
@@ -994,6 +1066,11 @@ export function ProductPhotoLibrary({ companySlug }: ProductPhotoLibraryProps) {
                         >
                           {photo.match_status}
                         </span>
+                        {photo.match_confidence ? (
+                          <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">
+                            {photo.match_confidence} conf
+                          </span>
+                        ) : null}
                         <span
                           className={cn(
                             "rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide",

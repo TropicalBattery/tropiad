@@ -104,7 +104,7 @@ export function CarouselPreview({ post, className }: CarouselPreviewProps) {
               aria-current={i === safeIndex}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={url} alt="" className="h-full w-full object-cover" />
+              <img src={url} alt="" className="h-full w-full object-contain bg-bg-surface-hover" />
             </button>
           ))}
         </div>

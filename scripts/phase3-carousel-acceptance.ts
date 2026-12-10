@@ -30,7 +30,14 @@ async function renderSlide(slide: CarouselSlideBrief): Promise<Buffer> {
   const result = await composeCarouselSlide({
     slide,
     brandName: "Tropical Battery",
-    primaryColor: "#C8102E",
+    brand: {
+      primary: "#C8102E",
+      secondary: "#111111",
+      accent: "#F5C542",
+      background: "#1A0A0A",
+      textOnDark: "#FFFFFF",
+      textOnLight: "#111111",
+    },
   });
   return result.buffer;
 }

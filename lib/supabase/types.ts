@@ -235,7 +235,19 @@ export type Database = {
           archived_at?: string | null;
           archived_by?: string | null;
           carousel_document?: Json | null;
+          video_storyboard?: Json | null;
           error_code?: string | null;
+          // Overstock & Promotions closeout additive columns (see 20261209120000_overstock_promotions_integration_closeout.sql)
+          overstock_selection_id?: string | null;
+          overstock_sku?: string | null;
+          overstock_slot_index?: number | null;
+          overstock_inventory_snapshot?: Json | null;
+          overstock_strategy?: Json | null;
+          promotion_id?: string | null;
+          advertised_price?: number | null;
+          offer_validation_status?: "valid" | "warning" | "held" | null;
+          offer_validation_reason?: string | null;
+          offer_validated_at?: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -287,7 +299,18 @@ export type Database = {
           archived_at?: string | null;
           archived_by?: string | null;
           carousel_document?: Json | null;
+          video_storyboard?: Json | null;
           error_code?: string | null;
+          overstock_selection_id?: string | null;
+          overstock_sku?: string | null;
+          overstock_slot_index?: number | null;
+          overstock_inventory_snapshot?: Json | null;
+          overstock_strategy?: Json | null;
+          promotion_id?: string | null;
+          advertised_price?: number | null;
+          offer_validation_status?: "valid" | "warning" | "held" | null;
+          offer_validation_reason?: string | null;
+          offer_validated_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -339,7 +362,18 @@ export type Database = {
           archived_at?: string | null;
           archived_by?: string | null;
           carousel_document?: Json | null;
+          video_storyboard?: Json | null;
           error_code?: string | null;
+          overstock_selection_id?: string | null;
+          overstock_sku?: string | null;
+          overstock_slot_index?: number | null;
+          overstock_inventory_snapshot?: Json | null;
+          overstock_strategy?: Json | null;
+          promotion_id?: string | null;
+          advertised_price?: number | null;
+          offer_validation_status?: "valid" | "warning" | "held" | null;
+          offer_validation_reason?: string | null;
+          offer_validated_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -1014,6 +1048,22 @@ export type Database = {
           ai_review: Record<string, unknown> | null;
           source_recommendation_id: string | null;
           campaign_strategy: Record<string, unknown> | null;
+          // Additive closeout columns (optional until migration applied)
+          expires_at?: string | null;
+          priority?: number;
+          claimed_by_run_id?: string | null;
+          claimed_at?: string | null;
+          claim_token?: string | null;
+          claimed_skus?: string[];
+          claimed_post_count?: number;
+          consumed_skus?: string[];
+          consumed_post_count?: number;
+          cooldown_override_reason?: string | null;
+          cooldown_overridden_by?: string | null;
+          disqualification_reason?: string | null;
+          superseded_by_id?: string | null;
+          promotion_id?: string | null;
+          is_uat?: boolean;
         };
         Insert: {
           id?: string;
@@ -1037,6 +1087,21 @@ export type Database = {
           ai_review?: Record<string, unknown> | null;
           source_recommendation_id?: string | null;
           campaign_strategy?: Record<string, unknown> | null;
+          expires_at?: string | null;
+          priority?: number;
+          claimed_by_run_id?: string | null;
+          claimed_at?: string | null;
+          claim_token?: string | null;
+          claimed_skus?: string[];
+          claimed_post_count?: number;
+          consumed_skus?: string[];
+          consumed_post_count?: number;
+          cooldown_override_reason?: string | null;
+          cooldown_overridden_by?: string | null;
+          disqualification_reason?: string | null;
+          superseded_by_id?: string | null;
+          promotion_id?: string | null;
+          is_uat?: boolean;
         };
         Update: {
           id?: string;
@@ -1060,6 +1125,21 @@ export type Database = {
           ai_review?: Record<string, unknown> | null;
           source_recommendation_id?: string | null;
           campaign_strategy?: Record<string, unknown> | null;
+          expires_at?: string | null;
+          priority?: number;
+          claimed_by_run_id?: string | null;
+          claimed_at?: string | null;
+          claim_token?: string | null;
+          claimed_skus?: string[];
+          claimed_post_count?: number;
+          consumed_skus?: string[];
+          consumed_post_count?: number;
+          cooldown_override_reason?: string | null;
+          cooldown_overridden_by?: string | null;
+          disqualification_reason?: string | null;
+          superseded_by_id?: string | null;
+          promotion_id?: string | null;
+          is_uat?: boolean;
         };
         Relationships: [
           {
@@ -1104,6 +1184,18 @@ export type Database = {
           end_date: string;
           platforms: string[];
           status: "active" | "scheduled" | "expired";
+          // Overstock & Promotions closeout additive columns (optional until migration)
+          scope?: "general" | "product";
+          target_skus?: string[];
+          approved_copy?: string | null;
+          approved_selling_price?: number | null;
+          currency?: string | null;
+          conditions?: string | null;
+          approval_status?: "draft" | "approved" | "paused" | "expired";
+          approved_at?: string | null;
+          approved_by_email?: string | null;
+          is_uat?: boolean;
+          updated_at?: string | null;
           created_at: string;
         };
         Insert: {
@@ -1124,6 +1216,17 @@ export type Database = {
           end_date: string;
           platforms?: string[];
           status?: "active" | "scheduled" | "expired";
+          scope?: "general" | "product";
+          target_skus?: string[];
+          approved_copy?: string | null;
+          approved_selling_price?: number | null;
+          currency?: string | null;
+          conditions?: string | null;
+          approval_status?: "draft" | "approved" | "paused" | "expired";
+          approved_at?: string | null;
+          approved_by_email?: string | null;
+          is_uat?: boolean;
+          updated_at?: string | null;
           created_at?: string;
         };
         Update: {
@@ -1144,6 +1247,17 @@ export type Database = {
           end_date?: string;
           platforms?: string[];
           status?: "active" | "scheduled" | "expired";
+          scope?: "general" | "product";
+          target_skus?: string[];
+          approved_copy?: string | null;
+          approved_selling_price?: number | null;
+          currency?: string | null;
+          conditions?: string | null;
+          approval_status?: "draft" | "approved" | "paused" | "expired";
+          approved_at?: string | null;
+          approved_by_email?: string | null;
+          is_uat?: boolean;
+          updated_at?: string | null;
           created_at?: string;
         };
         Relationships: [

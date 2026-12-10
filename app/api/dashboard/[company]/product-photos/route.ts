@@ -43,6 +43,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const activeParam = url.searchParams.get("active");
     const search = url.searchParams.get("q")?.trim() ?? "";
     const role = url.searchParams.get("role");
+    const includeOverstock = url.searchParams.get("includeOverstock") === "true";
 
     let query = admin
       .from("product_photos")
@@ -100,6 +101,14 @@ export async function GET(request: NextRequest, context: RouteContext) {
           .toLowerCase();
         return haystack.includes(needle);
       });
+    }
+
+    if (includeOverstock) {
+      const { enrichPhotosWithLiveOverstock } = await import(
+        "@/lib/products/overstock-review"
+      );
+      const enriched = await enrichPhotosWithLiveOverstock(company.id, photos);
+      return apiSuccess(enriched.photos);
     }
 
     return apiSuccess(photos);

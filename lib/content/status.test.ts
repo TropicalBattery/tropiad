@@ -116,9 +116,32 @@ describe("deriveContentUxStatus", () => {
     ).toBe("needs_attention");
   });
 
-  it("maps gate 1 rejection to needs_attention", () => {
+  it("maps gate 1 / pipeline rejection to rejected (not needs_attention)", () => {
     expect(
-      deriveContentUxStatus(makePost({ gate1_status: "rejected" })).status
+      deriveContentUxStatus(
+        makePost({ gate1_status: "rejected", pipeline_stage: "rejected" })
+      ).status
+    ).toBe("rejected");
+    expect(
+      deriveContentUxStatus(
+        makePost({
+          gate1_status: "approved",
+          gate2_status: "rejected",
+          pipeline_stage: "rejected",
+        })
+      ).status
+    ).toBe("rejected");
+  });
+
+  it("keeps failed production as needs_attention", () => {
+    expect(
+      deriveContentUxStatus(
+        makePost({
+          gate1_status: "approved",
+          pipeline_stage: "failed",
+          error_message: "fetch failed",
+        })
+      ).status
     ).toBe("needs_attention");
   });
 
@@ -167,10 +190,12 @@ describe("deriveContentUxStatus", () => {
 });
 
 describe("isActiveWorkspaceStatus", () => {
-  it("excludes only published and archived", () => {
+  it("excludes published, archived, and rejected from active workspace", () => {
     expect(isActiveWorkspaceStatus("ideas")).toBe(true);
     expect(isActiveWorkspaceStatus("scheduled")).toBe(true);
+    expect(isActiveWorkspaceStatus("needs_attention")).toBe(true);
     expect(isActiveWorkspaceStatus("published")).toBe(false);
     expect(isActiveWorkspaceStatus("archived")).toBe(false);
+    expect(isActiveWorkspaceStatus("rejected")).toBe(false);
   });
 });

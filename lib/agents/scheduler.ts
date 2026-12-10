@@ -275,6 +275,22 @@ export async function publishPost(
     return { success: true, zernio_post_id: "" };
   }
 
+  // Final execution-time inventory, freshness, price & promotion validation
+  // (applies to BOTH manual publish and scheduled execution paths; fails closed).
+  const { validatePostAtCheckpoint } = await import(
+    "@/lib/overstock/validation"
+  );
+  const prePublishValidation = await validatePostAtCheckpoint({
+    post,
+    checkpoint: "pre_publish",
+    persistHold: true,
+  });
+  if (prePublishValidation.blocked) {
+    throw new Error(
+      `Pre-publish validation hold: ${prePublishValidation.summary}`
+    );
+  }
+
   const brand = await fetchBrandConfig(post.company_id);
   const accountIds = parseAccountIds(brand.zernio_account_ids);
   const accountId = resolveAccountId(accountIds, post.platform);

@@ -11,9 +11,9 @@ export function apiSuccess<T>(data: T, status = 200) {
   });
 }
 
-export function apiError(message: string, status = 500) {
+export function apiError(message: string, status = 500, details?: unknown) {
   return NextResponse.json(
-    { data: null, error: message } satisfies ApiResponse<null>,
+    { data: details ?? null, error: message } satisfies ApiResponse<unknown>,
     { status }
   );
 }

@@ -39,7 +39,10 @@ type UntypedPublicClient = {
 export type OverstockItem = {
   sku: string;
   product_name: string;
+  category?: string | null;
   quantity_available: number;
+  /** Total inventory position (local available + transit/bond/port/clearing). */
+  stock_position?: number;
   months_of_cover: number;
   excess_units: number;
   excess_value_local: number;
@@ -480,6 +483,7 @@ async function loadEligibleOverstockCandidates(): Promise<ScoringCandidate[]> {
       product_name: product.name ?? "",
       category: product.category?.trim() ? product.category.trim() : null,
       quantity_available: quantityAvailable,
+      stock_position: stockPosition,
       months_of_cover: monthsOfCover,
       excess_units: excessUnits,
       excess_value_local: excessValue,
@@ -507,7 +511,9 @@ export async function getOverstockItems(): Promise<OverstockItem[]> {
   const items: OverstockItem[] = candidates.map((candidate) => ({
     sku: candidate.sku,
     product_name: candidate.product_name,
+    category: candidate.category,
     quantity_available: candidate.quantity_available,
+    stock_position: candidate.stock_position,
     months_of_cover: candidate.months_of_cover,
     excess_units: candidate.excess_units,
     excess_value_local: candidate.excess_value_local,
@@ -535,32 +541,146 @@ export async function getOverstockScoringCandidates(
   return loadEligibleOverstockCandidates();
 }
 
+export type QueueOverstockOptions = {
+  priority?: number;
+  cooldownOverrideReason?: string | null;
+  promotionId?: string | null;
+  isUat?: boolean;
+  /** Skip live duplicate/inventory checks only in isolated unit tests. */
+  skipValidation?: boolean;
+};
+
 /**
  * Writes a queued selection into ads.overstock_selections (default schema).
+ * Enforces SKU-level duplicate/cooldown prevention, freshness/stock checkpoint
+ * validation, expiry, operator priority, and UAT isolation.
  */
 export async function queueOverstockSelection(
   skus: string[],
   postCount: number,
-  email: string | null
+  email: string | null,
+  options?: QueueOverstockOptions
 ): Promise<string> {
-  if (skus.length === 0) {
+  const cleanSkus = Array.from(
+    new Set(skus.map((s) => s.trim()).filter(Boolean))
+  );
+  if (cleanSkus.length === 0) {
     throw new Error("At least one SKU is required.");
   }
   if (!Number.isFinite(postCount) || postCount < 1 || postCount > 20) {
     throw new Error("post_count must be between 1 and 20.");
   }
 
+  const companyId = getSingleCompanyId();
+  const isUat = Boolean(options?.isUat);
+  const {
+    computeExpiryIso,
+    DEFAULT_SELECTION_PRIORITY,
+    loadOverstockPolicyConfig,
+    OVERSTOCK_SOURCE_TYPE_MANUAL_QUEUE,
+    OVERSTOCK_SOURCE_TYPE_UAT_QUEUE,
+  } = await import("@/lib/overstock/config");
+  const policy = await loadOverstockPolicyConfig();
+
+  if (!options?.skipValidation) {
+    const { evaluateSkuDuplicateStatus, loadDuplicateCheckInputs } = await import(
+      "@/lib/overstock/duplicates"
+    );
+    const {
+      evaluateInventoryAndOfferValidation,
+      loadLiveInventoryValidationSnapshot,
+    } = await import("@/lib/overstock/validation");
+
+    const dupInputs = await loadDuplicateCheckInputs(
+      companyId,
+      policy.repeatCooldownDays
+    );
+
+    for (const sku of cleanSkus) {
+      const dup = evaluateSkuDuplicateStatus({
+        sku,
+        existingSelections: dupInputs.selections,
+        existingPosts: dupInputs.posts,
+        cooldownDays: policy.repeatCooldownDays,
+        validityDays: policy.recommendationValidityDays,
+        isUat,
+        overrideReason: options?.cooldownOverrideReason ?? null,
+      });
+      if (dup.blocked) {
+        throw new Error(dup.reason ?? `SKU ${sku} is blocked from duplicate queueing.`);
+      }
+
+      const inv = await loadLiveInventoryValidationSnapshot(sku);
+      const val = evaluateInventoryAndOfferValidation({
+        checkpoint: "overstock_queueing",
+        sku,
+        isOverstockPost: true,
+        inventory: inv,
+        maxStaleHours: policy.inventoryMaxStaleHours,
+      });
+      if (val.blocked) {
+        throw new Error(`Inventory validation failed for ${sku}: ${val.summary}`);
+      }
+    }
+  }
+
   const admin = createAdminClient();
-  const { data, error } = await admin
+  const expiresAt = computeExpiryIso(
+    new Date(),
+    policy.recommendationValidityDays
+  );
+  const priority =
+    typeof options?.priority === "number" && Number.isFinite(options.priority)
+      ? Math.max(1, Math.min(1000, Math.round(options.priority)))
+      : DEFAULT_SELECTION_PRIORITY;
+  const sourceType = isUat
+    ? OVERSTOCK_SOURCE_TYPE_UAT_QUEUE
+    : OVERSTOCK_SOURCE_TYPE_MANUAL_QUEUE;
+
+  const fullPayload = {
+    company_id: companyId,
+    skus: cleanSkus,
+    post_count: postCount,
+    status: "queued",
+    source_type: sourceType,
+    created_by_email: email,
+    expires_at: expiresAt,
+    priority,
+    is_uat: isUat,
+    ...(options?.promotionId ? { promotion_id: options.promotionId } : {}),
+    ...(options?.cooldownOverrideReason?.trim()
+      ? {
+          cooldown_override_reason: options.cooldownOverrideReason.trim(),
+          cooldown_overridden_by: email,
+        }
+      : {}),
+  };
+
+  let { data, error } = await admin
     .from("overstock_selections")
-    .insert({
-      company_id: getSingleCompanyId(),
-      skus,
-      post_count: postCount,
-      created_by_email: email,
-    })
+    .insert(fullPayload)
     .select("id")
     .single();
+
+  if (
+    error &&
+    /expires_at|priority|is_uat|cooldown_override|promotion_id/i.test(
+      error.message
+    )
+  ) {
+    ({ data, error } = await admin
+      .from("overstock_selections")
+      .insert({
+        company_id: companyId,
+        skus: cleanSkus,
+        post_count: postCount,
+        status: "queued",
+        source_type: sourceType,
+        created_by_email: email,
+      })
+      .select("id")
+      .single());
+  }
 
   if (error || !data) {
     throw new Error(

@@ -12,20 +12,22 @@ function wordCount(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
 
-function shortenArtworkHeadline(text: string | null): string | null {
+/**
+ * Preserve approved artwork headlines. Prefer wrap + shrink in layout;
+ * never silently ellipsize marketing headlines here.
+ */
+function prepareArtworkHeadline(text: string | null): string | null {
   if (!text) return null;
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  if (words.length <= 10) return text.trim();
-  return `${words.slice(0, 10).join(" ").replace(/[—,.:;]+$/, "")}.`;
+  return text.replace(/\s+/g, " ").trim() || null;
 }
 
-function shortenArtworkSupporting(text: string | null): string | null {
+function prepareArtworkSupporting(text: string | null): string | null {
   if (!text) return null;
-  const trimmed = text.trim();
-  if (trimmed.length <= 110) return trimmed;
-  const cut = trimmed.slice(0, 107);
-  const lastSpace = cut.lastIndexOf(" ");
-  return `${(lastSpace > 40 ? cut.slice(0, lastSpace) : cut).trim()}…`;
+  const trimmed = text.replace(/\s+/g, " ").trim();
+  if (!trimmed) return null;
+  // Soft length guidance only — shrinkToFit handles fit; do not append ellipsis.
+  if (trimmed.length <= 160) return trimmed;
+  return trimmed;
 }
 
 function shortenArtworkCta(text: string | null): string | null {
@@ -169,10 +171,10 @@ export async function composeAdvertisement(
   let backgroundOverride = request.backgroundOverride;
 
   const headline =
-    shortenArtworkHeadline(
+    prepareArtworkHeadline(
       sanitizePublicCopy(request.text.headline) || request.companyName
     ) || request.companyName;
-  const supporting = shortenArtworkSupporting(
+  const supporting = prepareArtworkSupporting(
     stripUnverifiedMarketingClaims(request.text.supportingText)
   );
   // CTA is optional — never invent a red button when artwork is photography-led.
@@ -254,38 +256,90 @@ export async function composeAdvertisement(
 
   const composites: Array<{ input: Buffer; left: number; top: number }> = [];
 
-  // Localized scrims for readable overlays without flattening the whole plate.
+  // Localized scrims for readable overlays — lifestyle uses soft radial only (no grey band).
   if (plateBuffer) {
-    const headlineBand = Math.max(
-      160,
-      Math.round(geometry.headline.y + geometry.headline.h + 36)
-    );
-    const leftPad = Math.max(0, geometry.headline.x - 24);
-    const copyWidth = Math.min(
-      width - leftPad,
-      Math.max(geometry.headline.w, geometry.supporting?.w ?? 0) + 64
-    );
-    const bottomH = Math.round(height * 0.22);
-    const scrimSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
-      <defs>
-        <linearGradient id="topScrim" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="${plateIsLight ? 0.7 : 0.58}"/>
-          <stop offset="65%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="${plateIsLight ? 0.22 : 0.18}"/>
-          <stop offset="100%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="0"/>
-        </linearGradient>
-        <linearGradient id="bottomScrim" x1="0" y1="1" x2="0" y2="0">
-          <stop offset="0%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="${plateIsLight ? 0.45 : 0.42}"/>
-          <stop offset="100%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="0"/>
-        </linearGradient>
-      </defs>
-      <rect x="${leftPad}" y="0" width="${copyWidth}" height="${headlineBand}" fill="url(#topScrim)"/>
-      <rect x="0" y="${height - bottomH}" width="${width}" height="${bottomH}" fill="url(#bottomScrim)"/>
-    </svg>`);
-    composites.push({
-      input: await sharp(scrimSvg).png().toBuffer(),
-      left: 0,
-      top: 0,
-    });
+    const lifestyle = request.layoutId === "lifestyle_awareness";
+    if (lifestyle) {
+      const hx = geometry.headline.x + geometry.headline.w * 0.35;
+      const hy = geometry.headline.y + geometry.headline.h * 0.45;
+      const scrimSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+        <defs>
+          <radialGradient id="copyGlow" cx="${(hx / width) * 100}%" cy="${(hy / height) * 100}%" r="42%">
+            <stop offset="0%" stop-color="#000000" stop-opacity="0.45"/>
+            <stop offset="55%" stop-color="#000000" stop-opacity="0.16"/>
+            <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+          </radialGradient>
+          <radialGradient id="logoGlow" cx="88%" cy="92%" r="22%">
+            <stop offset="0%" stop-color="#000000" stop-opacity="0.35"/>
+            <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#copyGlow)"/>
+        <rect width="100%" height="100%" fill="url(#logoGlow)"/>
+      </svg>`);
+      composites.push({
+        input: await sharp(scrimSvg).png().toBuffer(),
+        left: 0,
+        top: 0,
+      });
+    } else if (
+      request.layoutId === "product_spotlight" &&
+      plateIsLight &&
+      geometry.supporting
+    ) {
+      // Solid cream copy column — covers mid-plate props (keys) under copy entirely.
+      // Soft left edge only so the product seam does not hard-cut.
+      const panelX = Math.max(0, Math.round(width * 0.48));
+      const panelW = width - panelX;
+      const panelY = Math.max(0, geometry.headline.y - 48);
+      const panelH = height - panelY;
+      const panelSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+        <defs>
+          <linearGradient id="copyFade" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#F3E8D8" stop-opacity="0"/>
+            <stop offset="6%" stop-color="#F3E8D8" stop-opacity="1"/>
+            <stop offset="100%" stop-color="#F7F0E4" stop-opacity="1"/>
+          </linearGradient>
+        </defs>
+        <rect x="${panelX}" y="${panelY}" width="${panelW}" height="${panelH}" fill="url(#copyFade)"/>
+      </svg>`);
+      composites.push({
+        input: await sharp(panelSvg).png().toBuffer(),
+        left: 0,
+        top: 0,
+      });
+    } else {
+      const headlineBand = Math.max(
+        160,
+        Math.round(geometry.headline.y + geometry.headline.h + 36)
+      );
+      const leftPad = Math.max(0, geometry.headline.x - 24);
+      const copyWidth = Math.min(
+        width - leftPad,
+        Math.max(geometry.headline.w, geometry.supporting?.w ?? 0) + 64
+      );
+      const bottomH = Math.round(height * 0.22);
+      const scrimSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+        <defs>
+          <linearGradient id="topScrim" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="${plateIsLight ? 0.7 : 0.58}"/>
+            <stop offset="65%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="${plateIsLight ? 0.22 : 0.18}"/>
+            <stop offset="100%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="0"/>
+          </linearGradient>
+          <linearGradient id="bottomScrim" x1="0" y1="1" x2="0" y2="0">
+            <stop offset="0%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="${plateIsLight ? 0.45 : 0.42}"/>
+            <stop offset="100%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <rect x="${leftPad}" y="0" width="${copyWidth}" height="${headlineBand}" fill="url(#topScrim)"/>
+        <rect x="0" y="${height - bottomH}" width="${width}" height="${bottomH}" fill="url(#bottomScrim)"/>
+      </svg>`);
+      composites.push({
+        input: await sharp(scrimSvg).png().toBuffer(),
+        left: 0,
+        top: 0,
+      });
+    }
   }
   let productBox: RectBox | null = null;
   let productScaleRatio: number | null = null;
@@ -442,10 +496,17 @@ export async function composeAdvertisement(
       request.layoutId === "educational_graphic"
         ? Math.max(tokens.headlineSize, 56)
         : tokens.headlineSize,
-    minFontSize: tokens.minHeadlineSize,
+    minFontSize: Math.max(18, tokens.minHeadlineSize - 4),
     lineHeight: tokens.headlineLineHeight,
-    maxLines: request.aspectRatio === "9:16" ? 4 : 3,
+    maxLines: request.aspectRatio === "9:16" ? 5 : 4,
+    allowEllipsis: false,
   });
+
+  if (headlineBlock.truncated) {
+    console.warn(
+      `[compose] Headline cannot fit at readable size without truncation: "${headline}"`
+    );
+  }
 
   const headlineBox: RectBox = {
     x: geometry.headline.x,
@@ -480,10 +541,14 @@ export async function composeAdvertisement(
       })
     : null;
 
-  const supportingY = Math.max(
-    geometry.supporting?.y ?? headlineBox.y + headlineBox.h + tokens.gutter,
-    headlineBox.y + headlineBox.h + tokens.gutter
-  );
+  // product_spotlight supporting sits in a lower slot (above CTA) to clear
+  // mid-plate props; other layouts stack under the measured headline.
+  const stackedSupportingY =
+    headlineBox.y + headlineBox.h + tokens.gutter;
+  const slotSupportingY =
+    geometry.supporting?.y ?? stackedSupportingY;
+  // product_spotlight uses a cream copy panel over mid-plate props; stack under headline.
+  const supportingY = Math.max(slotSupportingY, stackedSupportingY);
   const supportingBox: RectBox | null =
     supportingBlock && geometry.supporting
       ? {

@@ -333,6 +333,17 @@ export async function runTrendScout(
           response.usage.output_tokens
         ),
       });
+      const { isPhase3ControlledUatEnabled } = await import(
+        "@/lib/phase3-uat/controlled"
+      );
+      if (isPhase3ControlledUatEnabled()) {
+        const { recordPhase3ClaudeUsage } = await import("@/lib/phase3-uat/spend");
+        recordPhase3ClaudeUsage({
+          inputTokens: response.usage.input_tokens,
+          outputTokens: response.usage.output_tokens,
+          label: "Phase 3 controlled UAT trend research",
+        });
+      }
     }
 
     const rawText = getResponseText(response.content);

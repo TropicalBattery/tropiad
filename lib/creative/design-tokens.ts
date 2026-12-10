@@ -115,6 +115,9 @@ export const INTERNAL_COPY_PATTERNS: RegExp[] = [
   /internal validation/i,
   /phase\s*2/i,
   /layout adapted for/i,
+  /__PHASE\d+[A-Z0-9_]*__/i,
+  /\bslide\s+\d+\s*[·•\-]\s*(intro|body|cta)\b/i,
+  /\bpoint\s+\d+:\s*stay powered\b/i,
 ];
 
 export function containsInternalCopy(text: string | null | undefined): boolean {

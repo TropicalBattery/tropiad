@@ -374,6 +374,26 @@ export function matchParsedFilename(
   };
 }
 
+const STALE_SUGGESTION_METADATA_RE =
+  /\b(suggested match|deterministic suggestion|confirm before advertising use|confirm before use|pending confirmation|do not auto-confirm|multiple plausible skus|unmatched)\b/i;
+
+/**
+ * Strip stale auto-match / pending-confirmation notes from a confirmed product
+ * photograph's description so ideation prompts and briefs never mistake a
+ * confirmed photo for an unconfirmed suggestion.
+ */
+export function sanitizeConfirmedPhotoDescription(
+  description: string | null | undefined
+): string | null {
+  if (!description) return null;
+  const trimmed = description.trim();
+  if (!trimmed) return null;
+  if (STALE_SUGGESTION_METADATA_RE.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
 export async function matchStoragePath(
   storagePath: string
 ): Promise<ImageMatchResult> {

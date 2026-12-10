@@ -16,9 +16,10 @@ import {
 import type { MediaProvider, ProduceVisualParams } from "@/lib/agents/types";
 import {
   checkVideoOperation,
-  generateVideoFromPrompt,
 } from "@/lib/agents/video";
-import { writeVisualPrompt, writeVideoPrompt } from "@/lib/agents/visual-prompt";
+import { writeVisualPrompt } from "@/lib/agents/visual-prompt";
+import { requestProgrammaticVideoRender } from "@/lib/video/programmatic/render";
+import { storyboardV2Schema } from "@/lib/video/programmatic/v2/types";
 import { checkRunGate2Notification } from "@/lib/email/templates";
 import { parseCreativeBrief } from "@/lib/creative/brief";
 import {
@@ -43,7 +44,6 @@ import { produceCarouselAdvertisement } from "@/lib/creative/carousel/produce";
 import { produceStillAdvertisement } from "@/lib/creative/produce-still";
 import type { AspectRatio } from "@/lib/creative/types";
 import { classifyProductionError } from "@/lib/production/errors";
-import { parseVisualAudienceProfile } from "@/lib/validations/visual-audience";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { BrandConfig } from "@/lib/supabase/types";
 import { composeVideo } from "@/lib/agents/video-composer";
@@ -243,7 +243,12 @@ async function finalizeVideoWithCreatomate(
 ): Promise<void> {
   const admin = createAdminClient();
 
-  if (post.video_url && process.env.CREATOMATE_API_KEY) {
+  const creatomateDisabled =
+    (process.env.CREATOMATE_DISABLED ?? "").toLowerCase() === "true" ||
+    (process.env.CREATOMATE_DISABLED ?? "") === "1" ||
+    !(process.env.CREATOMATE_API_KEY ?? "").trim();
+
+  if (post.video_url && !creatomateDisabled) {
     try {
       console.log(`[produceVisual] ${postId} -- sending to Creatomate`);
       const brandedUrl = await composeVideo({
@@ -324,7 +329,7 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
   const { data: post, error: postError } = await admin
     .from("posts")
     .select(
-      "id, company_id, pipeline_stage, image_url, video_url, suggested_time_tag, featured_product_id, voice_over_script, content_category, concept, creative_brief, production_mode, creative_style, aspect_ratio, visual_prompt, caption"
+      "id, company_id, run_id, pipeline_stage, image_url, video_url, video_storyboard, suggested_time_tag, featured_product_id, voice_over_script, content_category, concept, creative_brief, production_mode, creative_style, aspect_ratio, visual_prompt, caption"
     )
     .eq("id", postId)
     .single();
@@ -394,7 +399,18 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
     }
 
     let claimToken: string | null = null;
-    if (isVideo) {
+    // Controlled / programmatic V3 must never enter pipeline_stage=producing with a
+    // claim token: deployed video-poll selects producing posts and would treat them
+    // as Veo jobs. Stay in visual/ideation until the MP4 is ready.
+    const { isPhase3ControlledUatEnabled } = await import(
+      "@/lib/phase3-uat/controlled"
+    );
+    const useProgrammaticV3Path =
+      isVideo &&
+      (isPhase3ControlledUatEnabled() ||
+        Boolean((postRow as { video_storyboard?: unknown }).video_storyboard));
+
+    if (isVideo && !useProgrammaticV3Path) {
       claimToken = makeGenerationClaimToken();
       const claim = await claimPostForGeneration({
         postId,
@@ -406,7 +422,7 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
         throw new Error(claim.reason);
       }
       logStep(postId, "claimed video generation slot");
-    } else {
+    } else if (!isVideo) {
       logStep(postId, "updating pipeline stage to producing");
       const { data: claimedStill, error: producingError } = await admin
         .from("posts")
@@ -438,31 +454,24 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
         );
       }
       logStep(postId, "reusing existing visual prompt (no Claude)");
+    } else if (isVideo) {
+      // Programmatic V3 uses posts.video_storyboard — no Veo prompt / paid video AI.
+      visualPrompt =
+        (postRow.visual_prompt ?? "").trim() ||
+        `Programmatic video V3: ${concept.slice(0, 200)}`;
+      logStep(postId, "using programmatic video storyboard path (no Veo)");
     } else {
       logStep(postId, "writing prompt");
-      const demographic =
-        parseVisualAudienceProfile(brandConfig.visual_audience_profile)
-          ?.demographic ?? "local";
-
-      visualPrompt = isVideo
-        ? await writeVideoPrompt({
-            concept,
-            contentType,
-            brandConfig,
-            context: postRow.suggested_time_tag ?? undefined,
-            demographic,
-            voiceOverScript: postRow.voice_over_script ?? null,
-          })
-        : await writeVisualPrompt({
-            concept,
-            contentType,
-            brandConfig,
-            context: context ?? {
-              companyId,
-              postId,
-              runId: undefined,
-            },
-          });
+      visualPrompt = await writeVisualPrompt({
+        concept,
+        contentType,
+        brandConfig,
+        context: context ?? {
+          companyId,
+          postId,
+          runId: undefined,
+        },
+      });
     }
 
     console.log(
@@ -471,45 +480,219 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
     );
 
     if (contentType === "video") {
-      logStep(postId, "starting video generation with veo");
-      try {
-        const { operationId } = await generateVideoFromPrompt({
-          prompt: visualPrompt,
-        });
+      const rawBoard =
+        (postRow as { video_storyboard?: unknown }).video_storyboard ?? null;
+      const explicitV3Selected =
+        process.env.CREATIVE_VIDEO_ENGINE === "v3" ||
+        postRow.creative_style === "motion_graphics_v3" ||
+        (Boolean(rawBoard) &&
+          typeof rawBoard === "object" &&
+          (rawBoard as { engine?: string }).engine === "v3");
 
-        if (!operationId || typeof operationId !== "string" || !operationId.trim()) {
-          throw new Error("Veo submission returned no operation id");
+      if (!explicitV3Selected) {
+        logStep(postId, "starting cinematic Kie.ai video production");
+        try {
+          if (!isVideoProductionEnabled()) {
+            throw new Error(videoUnavailableMessage());
+          }
+          const {
+            enqueueOrResumeCinematicVideoJob,
+            executeCinematicVideoForPost,
+          } = await import("@/lib/video/cinematic/runner");
+
+          if (process.env.CINEMATIC_VIDEO_EXECUTION_MODE === "worker") {
+            const queued = await enqueueOrResumeCinematicVideoJob({
+              postId,
+              companyId,
+              runId: (postRow as { run_id?: string | null }).run_id ?? null,
+            });
+            await admin
+              .from("posts")
+              .update({
+                visual_prompt: visualPrompt,
+                media_provider: "cinematic-kie",
+                pipeline_stage: "producing",
+                error_message: null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", postId);
+            if (claimToken) {
+              await releaseGenerationClaim({
+                postId,
+                claimToken,
+                pipelineStage: "producing",
+                errorMessage: null,
+              });
+            }
+            logStep(
+              postId,
+              `cinematic video job queued for dedicated worker (${queued.jobId})`
+            );
+            return;
+          }
+
+          await executeCinematicVideoForPost({ postId });
+          if (claimToken) {
+            await releaseGenerationClaim({
+              postId,
+              claimToken,
+              pipelineStage: "ready",
+              errorMessage: null,
+            });
+          }
+          logStep(postId, "cinematic Kie.ai video ready");
+          return;
+        } catch (cinematicError) {
+          // NEVER silently substitute V3 slideshow output when cinematic production fails.
+          if (claimToken) {
+            await releaseGenerationClaim({
+              postId,
+              claimToken,
+              pipelineStage: "failed",
+              errorMessage:
+                cinematicError instanceof Error
+                  ? cinematicError.message.slice(0, 500)
+                  : "Cinematic video production failed.",
+            });
+          }
+          throw cinematicError;
+        }
+      }
+
+      logStep(postId, "starting explicitly selected programmatic video V3 render");
+      try {
+        let v3Board = rawBoard;
+        if (!v3Board) {
+          const { isPhase3ControlledUatEnabled } = await import(
+            "@/lib/phase3-uat/controlled"
+          );
+          if (!isPhase3ControlledUatEnabled()) {
+            throw new Error(
+              "Video production requires posts.video_storyboard (V2 layers). Persist a validated storyboard before render — Veo/Creatomate are not used."
+            );
+          }
+          // Concept-derived offline storyboard (no live Claude call).
+          // Do not substitute demonstration profile ads for the approved concept.
+          const { buildStoryboardFromMarketingConcept } = await import(
+            "@/lib/video/programmatic/concept-storyboard"
+          );
+          const { catalogFromProductPhotos } = await import(
+            "@/lib/video/programmatic/assets"
+          );
+          const { parseCreativeBrief } = await import("@/lib/creative/brief");
+          const brief = parseCreativeBrief(
+            (postRow as { creative_brief?: unknown }).creative_brief
+          );
+
+          // Inject confirmed featured_product_id into V3 asset catalog when present
+          let videoCatalog:
+            | import("@/lib/video/programmatic/assets").VideoAssetCatalog
+            | undefined;
+          let featuredProductAssetId: string | null = null;
+          let featuredProductName: string | null = null;
+
+          if (postRow.featured_product_id) {
+            const { data: prodPhoto } = await admin
+              .from("product_photos")
+              .select(
+                "id, name, sku, photo_url, optimized_url, optimized_storage_path, match_status, active"
+              )
+              .eq("id", postRow.featured_product_id)
+              .maybeSingle();
+            const { isPhase3ControlledUatAllowlistedSku } = await import(
+              "@/lib/phase3-uat/product-allowlist"
+            );
+            const isVerifiedUsable =
+              prodPhoto &&
+              prodPhoto.match_status === "confirmed" &&
+              (prodPhoto.active ||
+                isPhase3ControlledUatAllowlistedSku(prodPhoto.sku));
+            if (isVerifiedUsable) {
+              const publicUrl = prodPhoto.optimized_url || prodPhoto.photo_url;
+              videoCatalog = catalogFromProductPhotos([
+                {
+                  id: prodPhoto.id,
+                  public_url: publicUrl,
+                  sku: prodPhoto.sku,
+                },
+              ]);
+              featuredProductAssetId = `product-${prodPhoto.id}`;
+              featuredProductName = prodPhoto.name;
+            }
+          }
+
+          const boardBuilt = buildStoryboardFromMarketingConcept({
+            concept,
+            caption: postRow.caption,
+            headline: brief?.headline ?? null,
+            supportingText: brief?.supporting_text ?? null,
+            callToAction: brief?.call_to_action ?? null,
+            catalog: videoCatalog,
+            featuredProductAssetId,
+            featuredProductName,
+          });
+          v3Board = boardBuilt;
+          await admin
+            .from("posts")
+            .update({
+              video_storyboard: boardBuilt as never,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", postId);
+        }
+        const board = storyboardV2Schema.parse(v3Board);
+        const render = await requestProgrammaticVideoRender({
+          postId,
+          companyId,
+          storyboard: board,
+          // Production enablement still gated inside requestProgrammaticVideoRender.
+        });
+        if (render.status === "disabled") {
+          throw new Error(videoUnavailableMessage());
+        }
+        if (render.status !== "ready" || !render.job?.outputPath) {
+          throw new Error(render.message || "Programmatic video V3 render failed.");
         }
 
-        const persistQuery = admin
+        const { uploadProgrammaticVideoArtifacts } = await import(
+          "@/lib/video/programmatic/storage"
+        );
+        const uploaded = await uploadProgrammaticVideoArtifacts({
+          companyId,
+          postId,
+          mp4Path: render.job.outputPath,
+          thumbPath: render.job.thumbPath ?? null,
+        });
+
+        const { error: videoPersistError } = await admin
           .from("posts")
           .update({
-            video_operation_id: operationId,
             visual_prompt: visualPrompt,
-            media_provider: "veo",
-            pipeline_stage: "producing",
+            media_provider: "programmatic-video-v3",
+            video_url: uploaded.videoUrl,
+            image_url: uploaded.thumbUrl ?? postRow.image_url,
+            video_storyboard: board as never,
+            pipeline_stage: "ready",
+            error_message: null,
             updated_at: new Date().toISOString(),
           })
           .eq("id", postId);
 
-        const { data: persisted, error: videoStartError } = claimToken
-          ? await persistQuery
-              .eq("video_operation_id", claimToken)
-              .select("video_operation_id")
-              .single()
-          : await persistQuery.select("video_operation_id").single();
-
-        if (
-          videoStartError ||
-          !persisted ||
-          persisted.video_operation_id !== operationId
-        ) {
+        if (videoPersistError) {
           throw new Error(
-            `Failed to persist video_operation_id for post ${postId}`
+            `Failed to persist V3 video outputs: ${videoPersistError.message}`
           );
         }
 
-        logStep(postId, "video generation started, awaiting poll");
+        if (claimToken) {
+          await releaseGenerationClaim({
+            postId,
+            claimToken,
+            pipelineStage: "ready",
+            errorMessage: null,
+          });
+        }
+        logStep(postId, "programmatic video V3 ready");
         return;
       } catch (videoError) {
         if (claimToken) {
@@ -554,16 +737,47 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
 
     if (isCarousel) {
       logStep(postId, "producing multi-slide carousel advertisement");
+      const { brandPaletteFromConfig, fetchImageBuffer, fetchLogoBuffer } =
+        await import("@/lib/creative/brand-palette");
+      const { stripInternalUatMarkers } = await import(
+        "@/lib/live-uat/isolation"
+      );
+      let productBuffer: Buffer | null = null;
+      let productHasTransparency = true;
+      if (postRow.featured_product_id) {
+        const { data: product } = await admin
+          .from("product_photos")
+          .select(
+            "photo_url, optimized_url, has_transparency, match_status, active"
+          )
+          .eq("id", postRow.featured_product_id)
+          .maybeSingle();
+        const url = product?.optimized_url || product?.photo_url;
+        if (url && (product?.match_status === "confirmed" || product?.active)) {
+          productBuffer = await fetchImageBuffer(url);
+          productHasTransparency = Boolean(product?.has_transparency);
+        }
+      }
       const carousel = await produceCarouselAdvertisement({
         postId,
         companyId,
-        concept: postRow.concept || concept,
+        concept: stripInternalUatMarkers(postRow.concept || concept),
         brandName: companyRow?.name ?? "Tropical Battery",
         primaryColor: brandConfig.primary_color ?? undefined,
-      });
-      for (const warning of carousel.slidesTableUsed
-        ? []
-        : ["carousel_slides table unavailable — document + cover image persisted only"]) {
+        brand: brandPaletteFromConfig(brandConfig),
+        logoBuffer: await fetchLogoBuffer(brandConfig.logo_url),
+        productImageBuffer: productBuffer,
+        productHasTransparency,
+        creativeBrief,
+        layoutId: creativeBrief?.layout_id ?? undefined,
+      });      for (const warning of [
+        ...(carousel.slidesTableUsed
+          ? []
+          : [
+              "carousel_slides table unavailable — document + cover image persisted only",
+            ]),
+        ...carousel.qualityWarnings,
+      ]) {
         console.warn(`[produceVisual] ${postId} -- ${warning}`);
       }
       await checkRunGate2Notification(postId);
@@ -713,7 +927,7 @@ export async function pollVideoCompletion(postId: string): Promise<void> {
   const { data: post, error: postError } = await admin
     .from("posts")
     .select(
-      "id, company_id, pipeline_stage, video_operation_id, video_url, caption, concept, platform, updated_at, created_at"
+      "id, company_id, pipeline_stage, video_operation_id, video_url, caption, concept, platform, updated_at, created_at, media_provider"
     )
     .eq("id", postId)
     .single();
@@ -723,6 +937,18 @@ export async function pollVideoCompletion(postId: string): Promise<void> {
   }
 
   if (post.pipeline_stage !== "producing") {
+    return;
+  }
+
+  // Never let Veo/Creatomate polling touch programmatic V3 or Live UAT posts.
+  const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
+  if (isLiveUatPost(post)) {
+    return;
+  }
+  if (
+    typeof post.media_provider === "string" &&
+    post.media_provider.includes("programmatic-video")
+  ) {
     return;
   }
 

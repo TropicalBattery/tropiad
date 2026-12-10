@@ -1,0 +1,256 @@
+import { requireOperatorSession } from "@/lib/auth/session";
+import { apiError, apiSuccess } from "@/lib/api/response";
+import { loadCampaignProgress } from "@/lib/agents/campaign-progress";
+import { advanceRun } from "@/lib/agents/run-processor";
+import {
+  getStepStatus,
+  reconcileOrphanedRunStep,
+  RUN_LOCK_STALE_MS,
+} from "@/lib/agents/run-steps";
+import { getSingleCompanyId } from "@/lib/config/single-company";
+import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  isTransientNetworkError,
+  withSupabaseTransientRetry,
+} from "@/lib/supabase/resilience";
+import { assertLiveUatBudget } from "@/lib/live-uat/budget";
+import { isPhase3ControlledUatEnabled } from "@/lib/phase3-uat/controlled";
+
+/** One bounded campaign stage per request (trend OR ideation OR one production post). */
+export const maxDuration = 60;
+export const dynamic = "force-dynamic";
+
+type Body = {
+  runId?: string;
+  /** Explicit operator approval to resume failed/stalled ideation using claude_retry budget. */
+  authorizeIdeationRetry?: boolean;
+};
+
+export async function POST(request: Request) {
+  const auth = await requireOperatorSession();
+  if (!auth.ok) {
+    return auth.response;
+  }
+
+  const companyId = getSingleCompanyId();
+
+  let body: Body = {};
+  try {
+    body = (await request.json()) as Body;
+  } catch {
+    body = {};
+  }
+
+  if (!body.runId) {
+    return apiError("runId is required.", 400);
+  }
+
+  try {
+    const admin = createAdminClient();
+    const { data: run, error } = await withSupabaseTransientRetry(
+      async () =>
+        await admin
+          .from("content_runs")
+          .select("id, company_id, status, trend_brief, locked_at, locked_by")
+          .eq("id", body.runId!)
+          .maybeSingle(),
+      { label: "POST /campaign/process.loadRun" }
+    );
+
+    if (error) {
+      return apiError(
+        error.message,
+        isTransientNetworkError(error) ? 503 : 500
+      );
+    }
+    if (!run || run.company_id !== companyId) {
+      return apiError("Campaign run not found.", 404);
+    }
+
+    if (run.status === "complete") {
+      const progress = await loadCampaignProgress(run.id);
+      return apiSuccess({
+        advanced: false,
+        progress,
+        message: progress?.message ?? "Campaign is complete.",
+      });
+    }
+
+    const before = await loadCampaignProgress(run.id);
+
+    // Prevent concurrent duplicate retry clicks while a live worker holds a fresh lock.
+    const hasFreshLock =
+      Boolean(run.locked_at) &&
+      Date.now() - Date.parse(run.locked_at!) < RUN_LOCK_STALE_MS;
+
+    if (
+      body.authorizeIdeationRetry &&
+      run.status === "pending" &&
+      hasFreshLock &&
+      !before?.orphanedStage
+    ) {
+      return apiError(
+        "Campaign ideation is already actively processing.",
+        409
+      );
+    }
+
+    // Handle an orphaned running generation step on a still-pending run:
+    // NEVER automatically issue a duplicate Claude call.
+    if (run.status === "pending" && before?.orphanedStage) {
+      const orphanedStep = await getStepStatus(run.id, before.orphanedStage);
+
+      if (
+        !body.authorizeIdeationRetry ||
+        before.orphanedStage !== "ideation"
+      ) {
+        if (orphanedStep && orphanedStep.status === "running") {
+          await reconcileOrphanedRunStep({
+            runId: run.id,
+            step: orphanedStep,
+            reason: before.orphanReason ?? "lock_released_without_completion",
+          });
+        }
+        const reconciledProgress = await loadCampaignProgress(run.id);
+        return apiSuccess({
+          advanced: false,
+          progress: reconciledProgress,
+          message:
+            reconciledProgress?.message ??
+            "Campaign stalled without an active worker. Authorize a retry to resume safely.",
+          requiresAuthorization: true,
+        });
+      }
+
+      if (!before.canAuthorizeIdeationRetry) {
+        return apiError(
+          "This stalled campaign cannot safely resume ideation (trend research incomplete or stage mismatch).",
+          409
+        );
+      }
+
+      if (isPhase3ControlledUatEnabled()) {
+        // Preflight only — does not consume. generateConcepts consumes on the paid call.
+        assertLiveUatBudget(
+          "claude_retry",
+          "Phase 3 controlled UAT ideation retry preflight"
+        );
+      }
+
+      // Transition the orphaned step cleanly to failed so startStep increments
+      // attempt_count instead of creating a duplicate step row, then reopen to pending.
+      if (orphanedStep && orphanedStep.status === "running") {
+        await reconcileOrphanedRunStep({
+          runId: run.id,
+          step: orphanedStep,
+          reason: before.orphanReason ?? "lock_released_without_completion",
+        });
+      }
+
+      const { data: reopened, error: reopenError } =
+        await withSupabaseTransientRetry(
+          async () =>
+            await admin
+              .from("content_runs")
+              .update({
+                status: "pending",
+                locked_at: null,
+                locked_by: null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", run.id)
+              .eq("status", "failed")
+              .select("id")
+              .maybeSingle(),
+          { label: "POST /campaign/process.reopenOrphaned" }
+        );
+
+      if (reopenError) {
+        return apiError(
+          reopenError.message,
+          isTransientNetworkError(reopenError) ? 503 : 500
+        );
+      }
+      if (!reopened) {
+        return apiError("Ideation retry is already in progress.", 409);
+      }
+    } else if (run.status === "failed") {
+      if (!body.authorizeIdeationRetry) {
+        return apiSuccess({
+          advanced: false,
+          progress: before,
+          message:
+            before?.message ??
+            "Campaign failed. Authorize an ideation retry to continue without repeating trend research.",
+          requiresAuthorization: true,
+        });
+      }
+
+      if (!before?.canAuthorizeIdeationRetry) {
+        return apiError(
+          "This failed campaign cannot safely resume ideation (trend research incomplete or stage mismatch).",
+          409
+        );
+      }
+
+      if (isPhase3ControlledUatEnabled()) {
+        // Preflight only — does not consume. generateConcepts consumes on the paid call.
+        assertLiveUatBudget(
+          "claude_retry",
+          "Phase 3 controlled UAT ideation retry preflight"
+        );
+      }
+
+      // Atomic conditional reopen: prevents two simultaneous Retry clicks from
+      // both reopening the same failed run and triggering duplicate Claude calls.
+      const { data: reopened, error: reopenError } =
+        await withSupabaseTransientRetry(
+          async () =>
+            await admin
+              .from("content_runs")
+              .update({
+                status: "pending",
+                locked_at: null,
+                locked_by: null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", run.id)
+              .eq("status", "failed")
+              .select("id")
+              .maybeSingle(),
+          { label: "POST /campaign/process.reopenFailed" }
+        );
+
+      if (reopenError) {
+        return apiError(
+          reopenError.message,
+          isTransientNetworkError(reopenError) ? 503 : 500
+        );
+      }
+      if (!reopened) {
+        return apiError("Ideation retry is already in progress.", 409);
+      }
+    } else if (before && !before.needsProcessing && before.terminal) {
+      return apiSuccess({
+        advanced: false,
+        progress: before,
+        message: before.message,
+      });
+    }
+
+    const result = await advanceRun(run.id);
+    const progress = await loadCampaignProgress(run.id);
+
+    return apiSuccess({
+      runId: result.runId,
+      status: result.status,
+      advanced: result.advanced,
+      progress,
+      message: progress?.message ?? `Campaign status: ${result.status}`,
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Failed to process campaign stage.";
+    return apiError(message, isTransientNetworkError(error) ? 503 : 500);
+  }
+}

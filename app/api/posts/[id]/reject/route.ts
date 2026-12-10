@@ -48,11 +48,16 @@ export async function POST(request: Request, { params }: RouteContext) {
     const now = new Date().toISOString();
 
     const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
-    if (isLiveUatPost(post)) {
-      return apiError(
-        "Live UAT posts must be managed in /live-uat, not the production queue.",
-        403
-      );
+    const {
+      isControlledWorkspaceUatPost,
+      liveUatWorkspaceBlockedMessage,
+    } = await import("@/lib/phase3-uat/workspace-access");
+    const liveUat = isLiveUatPost(post);
+    const controlledWorkspaceUat = liveUat
+      ? await isControlledWorkspaceUatPost(post)
+      : false;
+    if (liveUat && !controlledWorkspaceUat) {
+      return apiError(liveUatWorkspaceBlockedMessage("rejected"), 403);
     }
 
     const postUpdates =
@@ -70,14 +75,16 @@ export async function POST(request: Request, { params }: RouteContext) {
             updated_at: now,
           };
 
-    const { error: updateError } = await admin
+    const { data: updatedPost, error: updateError } = await admin
       .from("posts")
       .update(postUpdates)
       .eq("id", params.id)
-      .eq("company_id", companyId);
+      .eq("company_id", companyId)
+      .select("*")
+      .single();
 
-    if (updateError) {
-      return apiError(updateError.message, 500);
+    if (updateError || !updatedPost) {
+      return apiError(updateError?.message ?? "Failed to reject post.", 500);
     }
 
     const { error: feedbackError } = await admin
@@ -96,7 +103,19 @@ export async function POST(request: Request, { params }: RouteContext) {
       return apiError(feedbackError.message, 500);
     }
 
-    return apiSuccess({ success: true });
+    return apiSuccess({
+      success: true,
+      post: updatedPost,
+      message:
+        gate === "gate1"
+          ? controlledWorkspaceUat
+            ? "Idea rejected. It remains in this controlled UAT campaign history."
+            : "Idea rejected."
+          : controlledWorkspaceUat
+            ? "Creative rejected. Publishing stays blocked for this UAT campaign."
+            : "Creative rejected.",
+      controlledWorkspaceUat,
+    });
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Failed to reject post.";

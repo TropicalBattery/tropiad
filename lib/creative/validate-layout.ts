@@ -146,6 +146,17 @@ export function validateCompositionLayout(params: {
     });
   }
   if (
+    params.headlineBlock?.truncated ||
+    /…|\.\.\.$/.test(params.headlineText.trim())
+  ) {
+    issues.push({
+      code: "headline_truncated",
+      severity: "error",
+      message:
+        "Approved artwork headline cannot fit at a readable size — flag for revision instead of truncating with ellipses.",
+    });
+  }
+  if (
     params.supportingBlock &&
     params.supportingBlock.fontSize < params.tokens.minSupportingSize
   ) {
@@ -238,6 +249,29 @@ export function validateCompositionLayout(params: {
         message: `Internal metadata leaked into public copy: "${String(text).slice(0, 80)}"`,
       });
     }
+  }
+
+  // Sparse composition: large canvas with almost no anchored content.
+  // Typography-led layouts can be intentionally open; treat as warning unless
+  // a product-hero layout is missing its product entirely.
+  const occupied = [p.logo, p.product, p.headline, p.supporting, p.cta, p.facts]
+    .filter((box): box is RectBox => Boolean(box))
+    .reduce((sum, box) => sum + box.w * box.h, 0);
+  const occupancy = occupied / Math.max(1, width * height);
+  if (
+    occupancy > 0 &&
+    occupancy < 0.12 &&
+    !p.product &&
+    params.geometry.layoutId !== "lifestyle_awareness"
+  ) {
+    const productHeroMissing =
+      params.geometry.layoutId === "product_spotlight" ||
+      params.geometry.layoutId === "technical_highlight";
+    issues.push({
+      code: "sparse_composition",
+      severity: productHeroMissing ? "error" : "warning",
+      message: `Composition fills only ${(occupancy * 100).toFixed(1)}% of the canvas without a product hero.`,
+    });
   }
 
   return issues;

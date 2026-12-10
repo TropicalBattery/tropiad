@@ -5,6 +5,12 @@ const createAdminClient = vi.fn();
 
 vi.mock("@/lib/auth/session", () => ({
   getSessionUser: (...args: unknown[]) => getSessionUser(...args),
+  getSessionUserResult: async (...args: unknown[]) => {
+    const user = await getSessionUser(...args);
+    return user
+      ? { status: "authenticated", user }
+      : { status: "unauthenticated", user: null };
+  },
 }));
 
 vi.mock("@/lib/supabase/admin", () => ({

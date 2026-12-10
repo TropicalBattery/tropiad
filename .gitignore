@@ -42,4 +42,7 @@ next-env.d.ts
 /scripts/phase1-*.ts
 /scripts/phase1-*.mjs
 /scripts/phase2-*.ts
+/scripts/phase3-*.ts
+/public/phase3-preview/
 *.log
+*.mp4

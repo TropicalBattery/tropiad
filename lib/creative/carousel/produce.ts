@@ -1,12 +1,16 @@
 import { createAdminClient } from "@/lib/supabase/admin";
+import type { CreativeBrief } from "@/lib/creative/brief";
 import {
   assertAllSlidesReady,
+  buildCarouselDocumentFromBrief,
   buildDefaultCarouselDocument,
   parseCarouselDocument,
 } from "@/lib/creative/carousel/document";
 import { composeCarouselSlide } from "@/lib/creative/carousel/compose-slide";
 import type { CarouselDocument } from "@/lib/creative/carousel/types";
 import { isCarouselProductionEnabled } from "@/lib/creative/capabilities";
+import { stripInternalUatMarkers } from "@/lib/live-uat/isolation";
+import type { BrandPalette, LayoutId } from "@/lib/creative/types";
 
 const BUCKET = "post-media";
 
@@ -84,13 +88,19 @@ export async function produceCarouselAdvertisement(params: {
   concept: string;
   brandName?: string;
   primaryColor?: string;
+  brand?: BrandPalette;
+  logoBuffer?: Buffer | null;
   productImageBuffer?: Buffer | null;
+  productHasTransparency?: boolean;
+  creativeBrief?: CreativeBrief | null;
+  layoutId?: LayoutId;
   document?: CarouselDocument | null;
 }): Promise<{
   coverImageUrl: string;
   slideUrls: string[];
   document: CarouselDocument;
   slidesTableUsed: boolean;
+  qualityWarnings: string[];
 }> {
   if (!isCarouselProductionEnabled()) {
     throw new Error(
@@ -100,7 +110,12 @@ export async function produceCarouselAdvertisement(params: {
 
   const document =
     params.document ??
-    buildDefaultCarouselDocument({ concept: params.concept, slideCount: 5 });
+    buildCarouselDocumentFromBrief({
+      concept: params.concept,
+      brief: params.creativeBrief,
+      slideCount: 5,
+    });
+  const qualityWarnings: string[] = [];
 
   const admin = createAdminClient();
   await admin
@@ -117,17 +132,48 @@ export async function produceCarouselAdvertisement(params: {
   let slidesTableUsed = true;
   const statuses: { slide_index: number; status: string }[] = [];
 
+  const brand: BrandPalette =
+    params.brand ??
+    ({
+      primary: params.primaryColor ?? "#C8102E",
+      secondary: "#111111",
+      accent: "#F5C542",
+      background: "#1A0A0A",
+      textOnDark: "#FFFFFF",
+      textOnLight: "#111111",
+    } satisfies BrandPalette);
+
   for (const slide of document.slides) {
     try {
+      const safeSlide = {
+        ...slide,
+        headline: stripInternalUatMarkers(slide.headline) || "Tropical Battery",
+        supportingText: stripInternalUatMarkers(slide.supportingText) || null,
+        ctaText: stripInternalUatMarkers(slide.ctaText) || null,
+        instructions: stripInternalUatMarkers(slide.instructions) || null,
+      };
+      if (/__PHASE|Slide \d+ ·/i.test(slide.headline)) {
+        qualityWarnings.push(
+          `Slide ${slide.index + 1}: stripped internal metadata from headline before render.`
+        );
+      }
       const composed = await composeCarouselSlide({
-        slide,
+        slide: safeSlide,
         brandName: params.brandName,
-        primaryColor: params.primaryColor,
+        brand,
+        logoBuffer: params.logoBuffer ?? null,
         productImageBuffer:
           slide.useProductPhoto && params.productImageBuffer
             ? params.productImageBuffer
             : null,
+        productHasTransparency: params.productHasTransparency,
+        layoutId: params.layoutId,
+        aspectRatio: document.aspectRatio === "4:5" ? "4:5" : "1:1",
+        seasonalAccent: brand.accent,
       });
+      qualityWarnings.push(
+        ...composed.warnings.map((w) => `Slide ${slide.index + 1}: ${w}`)
+      );
       const uploaded = await uploadSlide({
         companyId: params.companyId,
         postId: params.postId,
@@ -140,9 +186,9 @@ export async function produceCarouselAdvertisement(params: {
         companyId: params.companyId,
         index: slide.index,
         role: slide.role,
-        headline: slide.headline,
-        supportingText: slide.supportingText,
-        ctaText: slide.ctaText,
+        headline: safeSlide.headline,
+        supportingText: safeSlide.supportingText,
+        ctaText: safeSlide.ctaText,
         imageUrl: uploaded.publicUrl,
         storagePath: uploaded.path,
       });
@@ -216,7 +262,13 @@ export async function produceCarouselAdvertisement(params: {
     throw new Error(readyError.message);
   }
 
-  return { coverImageUrl, slideUrls, document, slidesTableUsed };
+  return {
+    coverImageUrl,
+    slideUrls,
+    document,
+    slidesTableUsed,
+    qualityWarnings,
+  };
 }
 
 export async function retryCarouselSlide(params: {
@@ -248,9 +300,21 @@ export async function retryCarouselSlide(params: {
   }
 
   const composed = await composeCarouselSlide({
-    slide,
+    slide: {
+      ...slide,
+      headline: stripInternalUatMarkers(slide.headline) || "Tropical Battery",
+      supportingText: stripInternalUatMarkers(slide.supportingText) || null,
+      ctaText: stripInternalUatMarkers(slide.ctaText) || null,
+    },
     brandName: params.brandName,
-    primaryColor: params.primaryColor,
+    brand: {
+      primary: params.primaryColor ?? "#C8102E",
+      secondary: "#111111",
+      accent: "#F5C542",
+      background: "#1A0A0A",
+      textOnDark: "#FFFFFF",
+      textOnLight: "#111111",
+    },
     productImageBuffer: params.productImageBuffer,
   });
   const uploaded = await uploadSlide({

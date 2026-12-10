@@ -54,7 +54,7 @@ export function ClientLayout({
         heading: "Work",
         items: [
           { label: "Dashboard", href: base, icon: LayoutDashboard },
-          { label: "Approve", href: `${base}/approve`, icon: CheckSquare },
+          { label: "Content Workspace", href: `${base}/approve`, icon: CheckSquare },
           ...(showLiveUat
             ? [
                 {

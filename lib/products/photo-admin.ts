@@ -9,6 +9,7 @@ import { parseProductFilename } from "@/lib/products/filename-parse";
 import {
   loadInventoryCatalogue,
   matchParsedFilename,
+  sanitizeConfirmedPhotoDescription,
 } from "@/lib/products/match-inventory";
 import { processPhotoDerivatives } from "@/lib/products/storage-sync";
 
@@ -30,7 +31,7 @@ export async function confirmProductPhotoMatch(options: {
 
   const { data: photo, error } = await admin
     .from("product_photos")
-    .select("id, company_id, original_storage_path")
+    .select("id, company_id, original_storage_path, description")
     .eq("id", options.photoId)
     .eq("company_id", companyId)
     .maybeSingle();
@@ -56,6 +57,10 @@ export async function confirmProductPhotoMatch(options: {
       .neq("id", options.photoId);
   }
 
+  const sanitizedDescription = sanitizeConfirmedPhotoDescription(
+    photo.description
+  );
+
   const { error: updateError } = await admin
     .from("product_photos")
     .update({
@@ -64,6 +69,8 @@ export async function confirmProductPhotoMatch(options: {
       match_method: "manual_confirm",
       match_confidence: "high",
       suggested_sku: options.sku,
+      description: sanitizedDescription,
+      match_notes: "Confirmed product photograph.",
       confirmed_at: now,
       confirmed_by_email: options.email ?? null,
       role: options.makePrimary ? "primary" : "alternate",

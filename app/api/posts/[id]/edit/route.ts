@@ -2,7 +2,7 @@ import { triggerGate2Revision } from "@/lib/api/agents";
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { isDemoMode, demoAutomationPausedMessage } from "@/lib/api/demo-mode";
 import { requirePostMutationAccess } from "@/lib/api/require-post-access";
-import { advanceRun } from "@/lib/agents/run-processor";
+import { kickAdvanceRun } from "@/lib/agents/run-advancement";
 
 /** Hobby ceiling is 60s (legacy Hobby default is ~10s without this). */
 export const maxDuration = 60;
@@ -39,11 +39,12 @@ export async function POST(request: Request, { params }: RouteContext) {
     const now = new Date().toISOString();
 
     const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
-    if (isLiveUatPost(post)) {
-      return apiError(
-        "Live UAT posts must be managed in /live-uat, not the production queue.",
-        403
-      );
+    const {
+      isControlledWorkspaceUatPost,
+      liveUatWorkspaceBlockedMessage,
+    } = await import("@/lib/phase3-uat/workspace-access");
+    if (isLiveUatPost(post) && !(await isControlledWorkspaceUatPost(post))) {
+      return apiError(liveUatWorkspaceBlockedMessage("edited"), 403);
     }
 
     if (body.gate === 1) {
@@ -65,9 +66,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       }
 
       if (data.run_id && !isDemoMode()) {
-        void advanceRun(data.run_id).catch((err) => {
-          console.error("[edit] advanceRun error:", err);
-        });
+        kickAdvanceRun(data.run_id);
       }
 
       return apiSuccess({

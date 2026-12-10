@@ -37,6 +37,21 @@ export function withLiveUatMarker(concept: string): string {
   return `${marker} ${concept}`.trim();
 }
 
+/**
+ * Strip internal UAT markers from customer-facing copy / artwork text.
+ * Backend isolation continues to use the raw concept with markers intact.
+ */
+export function stripInternalUatMarkers(
+  text: string | null | undefined
+): string {
+  if (!text) return "";
+  let cleaned = text;
+  for (const marker of LIVE_UAT_MARKERS) {
+    cleaned = cleaned.replaceAll(marker, " ");
+  }
+  return cleaned.replace(/\s+/g, " ").trim();
+}
+
 /** Supabase filter fragment: exclude Live UAT from ordinary approval queues. */
 export function liveUatExclusionFilter(): string {
   // Exclude every known Live UAT marker from production queues.

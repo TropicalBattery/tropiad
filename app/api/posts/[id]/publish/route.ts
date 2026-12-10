@@ -47,7 +47,7 @@ export async function POST(request: Request, { params }: RouteContext) {
     const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
     if (isLiveUatPost(post)) {
       return apiError(
-        "Live UAT safety guard: publishing is blocked for Live UAT posts.",
+        "Publishing is blocked for UAT campaigns. Creatives may be reviewed in Content Workspace, but social publish stays disabled.",
         403
       );
     }
@@ -65,6 +65,22 @@ export async function POST(request: Request, { params }: RouteContext) {
     } catch (err) {
       const message = err instanceof Error ? err.message : "Publishing disabled.";
       return apiError(message, 403);
+    }
+
+    const { validatePostAtCheckpoint } = await import(
+      "@/lib/overstock/validation"
+    );
+    const prePublishValidation = await validatePostAtCheckpoint({
+      post,
+      checkpoint: "pre_publish",
+      persistHold: true,
+    });
+    if (prePublishValidation.blocked) {
+      return apiError(
+        `Publish blocked — content placed on hold: ${prePublishValidation.summary}`,
+        409,
+        { validation: prePublishValidation }
+      );
     }
 
     let scheduledAt = post.scheduled_at;

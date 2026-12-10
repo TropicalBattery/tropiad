@@ -53,11 +53,25 @@ export function isSupportedSearchCountry(country: string): boolean {
   return SUPPORTED_SEARCH_COUNTRIES.includes(normalized);
 }
 
+const DEFAULT_CLAUDE_TIMEOUT_MS = 120_000;
+
 export function getAnthropicClient(): Anthropic {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
     throw new Error("Missing ANTHROPIC_API_KEY.");
   }
 
-  return new Anthropic({ apiKey });
+  const parsedTimeout = Number(process.env.CLAUDE_TIMEOUT_MS);
+  const timeout =
+    Number.isFinite(parsedTimeout) && parsedTimeout >= 10_000
+      ? parsedTimeout
+      : DEFAULT_CLAUDE_TIMEOUT_MS;
+
+  // Disable silent SDK-internal retries so uncertain timeouts/5xx outcomes
+  // cannot silently trigger duplicate paid Claude calls.
+  return new Anthropic({
+    apiKey,
+    timeout,
+    maxRetries: 0,
+  });
 }

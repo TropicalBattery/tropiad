@@ -4,7 +4,7 @@ import {
   isDemoMode,
 } from "@/lib/api/demo-mode";
 import { requirePostMutationAccess } from "@/lib/api/require-post-access";
-import { advanceRun } from "@/lib/agents/run-processor";
+import { kickAdvanceRun } from "@/lib/agents/run-advancement";
 import { composeVideo } from "@/lib/agents/video-composer";
 import {
   isRetryableProductionPost,
@@ -182,9 +182,7 @@ export async function POST(_request: Request, { params }: RouteContext) {
     }
 
     if (updatedPost.run_id && !isDemoMode()) {
-      void advanceRun(updatedPost.run_id).catch((err) => {
-        console.error("[retry-production] advanceRun error:", err);
-      });
+      kickAdvanceRun(updatedPost.run_id);
     }
 
     return apiSuccess({

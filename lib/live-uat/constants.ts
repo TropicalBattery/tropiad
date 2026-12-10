@@ -8,7 +8,7 @@ export const LIVE_UAT_MARKERS = [
   LIVE_UAT_MARKER_VALIDATION,
 ] as const;
 
-export type LiveUatProfileId = "phase23" | "validation";
+export type LiveUatProfileId = "phase23" | "validation" | "overstock_uat" | "final_uat";
 
 export type LiveUatBudgetDefaults = {
   trend_research: number;
@@ -53,9 +53,9 @@ export const LIVE_UAT_PROFILES: Record<LiveUatProfileId, LiveUatProfile> = {
   },
   validation: {
     id: "validation",
-    label: "Phase 2.3 correction validation (7-concept E2E)",
+    label: "Phase 3 controlled Content Workspace UAT (7-concept mix)",
     marker: LIVE_UAT_MARKER_VALIDATION,
-    dir: "reports/phase2-validation-uat",
+    dir: "reports/phase3-controlled-uat",
     conceptCount: 7,
     scenarioGuided: false,
     budgetMax: {
@@ -63,20 +63,74 @@ export const LIVE_UAT_PROFILES: Record<LiveUatProfileId, LiveUatProfile> = {
       ideation: 1,
       caption: 7,
       visual_prompt: 7,
-      claude_retry: 0,
+      claude_retry: 1,
       flux_schnell: 0,
       cloudflare: 7,
     },
-    usdCeiling: 1,
+    usdCeiling: 3,
+  },
+  overstock_uat: {
+    id: "overstock_uat",
+    label: "Final integrated 9-concept Overstock & Promotions UAT (2099-12-13)",
+    marker: LIVE_UAT_MARKER_VALIDATION,
+    dir: "reports/phase3-controlled-uat/overstock-2099-12-13",
+    conceptCount: 9,
+    scenarioGuided: false,
+    budgetMax: {
+      trend_research: 1,
+      ideation: 1,
+      caption: 9,
+      visual_prompt: 9,
+      claude_retry: 2,
+      flux_schnell: 0,
+      cloudflare: 7,
+    },
+    usdCeiling: 2,
+  },
+  final_uat: {
+    id: "final_uat",
+    label: "Final clean-slate end-to-end UAT with cinematic-kie video (2099-12-20)",
+    marker: LIVE_UAT_MARKER_VALIDATION,
+    dir: "reports/phase3-controlled-uat/final-2099-12-20",
+    conceptCount: 9,
+    scenarioGuided: false,
+    budgetMax: {
+      trend_research: 1,
+      ideation: 1,
+      caption: 10,
+      visual_prompt: 10,
+      claude_retry: 1,
+      flux_schnell: 0,
+      cloudflare: 15,
+    },
+    usdCeiling: 3,
   },
 };
 
 /** Active Live UAT profile — defaults to the fresh validation session. */
 export function getActiveLiveUatProfile(): LiveUatProfile {
+  const explicitWeek = (process.env.PHASE3_UAT_WEEK_START ?? "").trim();
+  if (process.env.NODE_ENV !== "production" && explicitWeek === "2099-12-20") {
+    return LIVE_UAT_PROFILES.final_uat;
+  }
+  const overstockFlag = (process.env.PHASE3_OVERSTOCK_UAT ?? "")
+    .trim()
+    .toLowerCase();
+  if (
+    process.env.NODE_ENV !== "production" &&
+    (overstockFlag === "1" ||
+      overstockFlag === "true" ||
+      overstockFlag === "yes" ||
+      overstockFlag === "on")
+  ) {
+    return LIVE_UAT_PROFILES.overstock_uat;
+  }
   const raw = (process.env.CREATIVE_LIVE_UAT_PROFILE ?? "validation")
     .trim()
     .toLowerCase();
   if (raw === "phase23") return LIVE_UAT_PROFILES.phase23;
+  if (raw === "overstock_uat") return LIVE_UAT_PROFILES.overstock_uat;
+  if (raw === "final_uat") return LIVE_UAT_PROFILES.final_uat;
   return LIVE_UAT_PROFILES.validation;
 }
 

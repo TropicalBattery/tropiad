@@ -1,6 +1,6 @@
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { requirePostMutationAccess } from "@/lib/api/require-post-access";
-import { advanceRun } from "@/lib/agents/run-processor";
+import { kickAdvanceRun } from "@/lib/agents/run-advancement";
 import { isDemoMode, demoAutomationPausedMessage } from "@/lib/api/demo-mode";
 
 /**
@@ -43,15 +43,35 @@ export async function POST(request: Request, { params }: RouteContext) {
     const now = new Date().toISOString();
 
     const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
+    const {
+      isControlledWorkspaceUatPost,
+      liveUatWorkspaceBlockedMessage,
+    } = await import("@/lib/phase3-uat/workspace-access");
     const liveUat = isLiveUatPost(post);
+    const controlledWorkspaceUat = liveUat
+      ? await isControlledWorkspaceUatPost(post)
+      : false;
 
     if (body.gate === 1) {
-      if (liveUat) {
+      if (liveUat && !controlledWorkspaceUat) {
+        return apiError(liveUatWorkspaceBlockedMessage("approved"), 403);
+      }
+      const { validatePostAtCheckpoint } = await import(
+        "@/lib/overstock/validation"
+      );
+      const validation = await validatePostAtCheckpoint({
+        post,
+        checkpoint: "gate1_approval",
+        persistHold: true,
+      });
+      if (validation.blocked) {
         return apiError(
-          "Live UAT concepts must be approved in /live-uat (not the production Approve queue).",
-          403
+          `Concept placed on hold before Gate 1 approval: ${validation.summary}`,
+          409,
+          { validation }
         );
       }
+
       const { data: updatedPost, error: updateError } = await admin
         .from("posts")
         .update({
@@ -69,24 +89,42 @@ export async function POST(request: Request, { params }: RouteContext) {
       }
 
       if (updatedPost.run_id && !isDemoMode()) {
-        void advanceRun(updatedPost.run_id).catch((err) => {
-          console.error("[approve] advanceRun error:", err);
-        });
+        // kickAdvanceRun persists via post eligibility + deferred retries when
+        // the run lock is held (prevents stalled approved concepts).
+        kickAdvanceRun(updatedPost.run_id);
       }
 
       return apiSuccess({
         post: updatedPost,
         message: isDemoMode()
           ? `Gate 1 approved. ${demoAutomationPausedMessage()}`
-          : "Gate 1 approved.",
+          : controlledWorkspaceUat
+            ? "Idea approved. Production will continue in Content Workspace. Publishing stays blocked for this UAT campaign."
+            : "Gate 1 approved.",
         demoMode: isDemoMode(),
+        controlledWorkspaceUat,
+        validationWarning:
+          validation.status === "warning" ? validation.summary : null,
       });
     }
 
-    if (liveUat) {
+    if (liveUat && !controlledWorkspaceUat) {
+      return apiError(liveUatWorkspaceBlockedMessage("approved"), 403);
+    }
+
+    const { validatePostAtCheckpoint } = await import(
+      "@/lib/overstock/validation"
+    );
+    const gate2Validation = await validatePostAtCheckpoint({
+      post,
+      checkpoint: "gate2_approval",
+      persistHold: true,
+    });
+    if (gate2Validation.blocked) {
       return apiError(
-        "Live UAT safety guard: Gate 2 approve/publish is blocked for Live UAT posts. Review them in /live-uat only.",
-        403
+        `Creative placed on hold before Gate 2 approval: ${gate2Validation.summary}`,
+        409,
+        { validation: gate2Validation }
       );
     }
 
@@ -113,9 +151,14 @@ export async function POST(request: Request, { params }: RouteContext) {
       post: updatedPost,
       message: isDemoMode()
         ? `Creative approved. Publishing remains blocked in demo mode. ${demoAutomationPausedMessage()}`
-        : "Creative approved. Use Authorize publication or Schedule to publish.",
+        : controlledWorkspaceUat
+          ? "Creative approved. Publication authorization remains blocked for this controlled UAT campaign."
+          : "Creative approved. Use Authorize publication or Schedule to publish.",
       published: false,
       demoMode: isDemoMode(),
+      controlledWorkspaceUat,
+      validationWarning:
+        gate2Validation.status === "warning" ? gate2Validation.summary : null,
     });
   } catch (error) {
     console.error("[approve] FATAL:", error);

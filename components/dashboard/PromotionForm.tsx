@@ -16,7 +16,10 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type { Promotion } from "@/lib/supabase/types";
-import type { PromotionDiscountType } from "@/lib/validations/promotions";
+import type {
+  PromotionDiscountType,
+  PromotionScope,
+} from "@/lib/validations/promotions";
 
 type PromotionFormProps = {
   open: boolean;
@@ -29,6 +32,11 @@ type PromotionFormProps = {
 type FormState = {
   title: string;
   description: string;
+  scope: PromotionScope;
+  targetSkus: string;
+  approvedCopy: string;
+  approvedSellingPrice: string;
+  conditions: string;
   discountType: PromotionDiscountType | "";
   discountValue: string;
   promoCode: string;
@@ -51,6 +59,11 @@ const DISCOUNT_TYPE_OPTIONS: {
 const EMPTY_FORM: FormState = {
   title: "",
   description: "",
+  scope: "general",
+  targetSkus: "",
+  approvedCopy: "",
+  approvedSellingPrice: "",
+  conditions: "",
   discountType: "",
   discountValue: "",
   promoCode: "",
@@ -97,6 +110,24 @@ export function PromotionForm({
       return;
     }
 
+    const parsedSkus = form.targetSkus
+      .split(/[\s,]+/)
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+
+    if (form.scope === "product" && parsedSkus.length === 0) {
+      setError("Product-specific promotions require at least one SKU.");
+      return;
+    }
+
+    const parsedPrice = form.approvedSellingPrice.trim()
+      ? Number(form.approvedSellingPrice.trim())
+      : null;
+    if (parsedPrice !== null && (!Number.isFinite(parsedPrice) || parsedPrice < 0)) {
+      setError("Approved selling price must be a non-negative number.");
+      return;
+    }
+
     setSubmitting(true);
 
     try {
@@ -107,6 +138,12 @@ export function PromotionForm({
           company_id: companyId,
           title: form.title.trim(),
           description: form.description.trim() || undefined,
+          scope: form.scope,
+          target_skus: form.scope === "product" ? parsedSkus : [],
+          approved_copy: form.approvedCopy.trim() || undefined,
+          approved_selling_price: parsedPrice,
+          currency: "JMD",
+          conditions: form.conditions.trim() || undefined,
           discount_type: form.discountType || undefined,
           discount_value: form.discountValue.trim() || undefined,
           promo_code: form.promoCode.trim() || undefined,
@@ -183,6 +220,48 @@ export function PromotionForm({
             </div>
 
             <div className="space-y-2">
+              <Label>Promotion scope</Label>
+              <Select
+                value={form.scope}
+                onValueChange={(value) =>
+                  setForm((current) => ({
+                    ...current,
+                    scope: value as PromotionScope,
+                  }))
+                }
+              >
+                <SelectTrigger className="border-[#E5E7EB] bg-[#f8fafc] dark:border-[#2a2a2a] dark:bg-[#0a0a0a] text-[#111111] dark:text-white">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="general">General brand promotion</SelectItem>
+                  <SelectItem value="product">Product-specific promotion (SKU-linked)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {form.scope === "product" ? (
+              <div className="space-y-2">
+                <Label htmlFor="promotion-skus">Associated SKUs</Label>
+                <Input
+                  id="promotion-skus"
+                  value={form.targetSkus}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      targetSkus: event.target.value,
+                    }))
+                  }
+                  placeholder="e.g. 96MP810L, 96M918L"
+                  className="border-[#E5E7EB] bg-[#f8fafc] dark:border-[#2a2a2a] dark:bg-[#0a0a0a] text-[#111111] dark:text-white"
+                />
+                <p className="text-[11px] text-[#6b7280] dark:text-slate-400">
+                  When an approved promotion matches an overstock SKU, tropiAd coordinates both into one advertisement.
+                </p>
+              </div>
+            ) : null}
+
+            <div className="space-y-2">
               <Label htmlFor="promotion-description">Description</Label>
               <Textarea
                 id="promotion-description"
@@ -197,6 +276,63 @@ export function PromotionForm({
                 className="border-[#E5E7EB] bg-[#f8fafc] dark:border-[#2a2a2a] dark:bg-[#0a0a0a] text-[#111111] dark:text-white"
               />
             </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="promotion-approved-copy">Approved promotional copy</Label>
+              <Textarea
+                id="promotion-approved-copy"
+                value={form.approvedCopy}
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    approvedCopy: event.target.value,
+                  }))
+                }
+                placeholder="Verified customer-facing offer wording (AI will not invent claims beyond this)"
+                rows={2}
+                className="border-[#E5E7EB] bg-[#f8fafc] dark:border-[#2a2a2a] dark:bg-[#0a0a0a] text-[#111111] dark:text-white"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="promotion-price">Approved selling price (JMD)</Label>
+                <Input
+                  id="promotion-price"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={form.approvedSellingPrice}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      approvedSellingPrice: event.target.value,
+                    }))
+                  }
+                  placeholder="Optional customer price"
+                  className="border-[#E5E7EB] bg-[#f8fafc] dark:border-[#2a2a2a] dark:bg-[#0a0a0a] text-[#111111] dark:text-white"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="promotion-conditions">Conditions</Label>
+                <Input
+                  id="promotion-conditions"
+                  value={form.conditions}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      conditions: event.target.value,
+                    }))
+                  }
+                  placeholder="e.g. While stocks last; trade-in required"
+                  className="border-[#E5E7EB] bg-[#f8fafc] dark:border-[#2a2a2a] dark:bg-[#0a0a0a] text-[#111111] dark:text-white"
+                />
+              </div>
+            </div>
+
+            <p className="rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+              New promotions are saved as <strong>Draft</strong> and require explicit operator approval before entering weekly campaigns.
+            </p>
 
             <div className="space-y-2">
               <Label>Discount type</Label>

@@ -3,9 +3,25 @@
 import { useMemo, useState, useTransition, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Package, Play } from "lucide-react";
+import {
+  AlertTriangle,
+  BarChart3,
+  Camera,
+  CheckCircle2,
+  Clock,
+  ImageIcon,
+  Layers,
+  Package,
+  Play,
+  RefreshCw,
+  Sparkles,
+  Tag,
+} from "lucide-react";
 import { toast } from "sonner";
 
+import { OverstockPerformancePanel } from "@/components/client/OverstockPerformancePanel";
+import { OverstockQueueReconciliationPanel } from "@/components/client/OverstockQueueReconciliationPanel";
+import { ProductPhotoLibrary } from "@/components/dashboard/ProductPhotoLibrary";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
@@ -17,12 +33,46 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useRunNowPipeline } from "@/lib/hooks/use-run-now-pipeline";
+import type { OverstockPolicyConfig } from "@/lib/overstock/config";
+import type { OverstockPerformanceReport } from "@/lib/overstock/performance";
+import type {
+  QueueReconciliationItem,
+  QueueSelectionRecord,
+} from "@/lib/overstock/queue";
+import type {
+  MarketingReadinessResult,
+  MarketingReadinessState,
+} from "@/lib/overstock/readiness";
+import type { PromotionConflict } from "@/lib/promotions/coordination";
 import type {
   OverstockItem,
   OverstockRecommendation,
   QueuedOverstockSelection,
 } from "@/lib/queries/overstock";
 import { cn } from "@/lib/utils";
+
+export type OverstockDashboardEnrichment = {
+  lastInventorySyncAt: string | null;
+  inventorySyncStale: boolean;
+  policy: OverstockPolicyConfig;
+  queuedSelections: QueueSelectionRecord[];
+  reconciliation: QueueReconciliationItem[];
+  expiredOrDisqualifiedCount: number;
+  activeOverstockCampaignCount: number;
+  photoConfirmRequiredCount: number;
+  promotionConflicts: PromotionConflict[];
+  readinessBySku: Record<string, MarketingReadinessResult>;
+  photoPreviewBySku: Record<
+    string,
+    { url: string | null; confirmedActive: boolean; hasSuggested: boolean }
+  >;
+  promoSummaryBySku: Record<string, string>;
+  activePostBySku: Record<
+    string,
+    { id: string; stage: string; validationStatus: string | null }
+  >;
+  performanceReport: OverstockPerformanceReport;
+};
 
 type ClientOverstockViewProps = {
   slug: string;
@@ -32,35 +82,24 @@ type ClientOverstockViewProps = {
   userEmail: string | null;
   loadError?: string | null;
   currentRunStatus: string | null;
+  enrichment?: OverstockDashboardEnrichment;
 };
 
-type RunActionMode = "queue_and_run" | "run_only" | "none";
+type ActiveTab = "recommendations" | "inventory" | "photos" | "performance";
 
-type RecommendationLifecycle = "recommended" | "queued" | "generated";
-
-function getRecommendationLifecycle(
-  rec: OverstockRecommendation
-): RecommendationLifecycle {
-  if (rec.consumed_by_run_id) {
-    return "generated";
+function formatUtcTimestamp(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZone: "America/Jamaica",
+    }).format(new Date(iso));
+  } catch {
+    return iso;
   }
-  if (rec.status === "approved") {
-    return "queued";
-  }
-  return "recommended";
-}
-
-function getRunActionMode(
-  selectedCount: number,
-  queued: QueuedOverstockSelection | null
-): RunActionMode {
-  if (selectedCount > 0) {
-    return "queue_and_run";
-  }
-  if (queued) {
-    return "run_only";
-  }
-  return "none";
 }
 
 function formatCurrencyJMD(value: number): string {
@@ -71,6 +110,39 @@ function formatNumber(value: number): string {
   return Math.round(value).toLocaleString();
 }
 
+function snapshotNumber(
+  snapshot: Record<string, unknown> | null,
+  key: string
+): number | null {
+  if (!snapshot) return null;
+  const value = snapshot[key];
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function readinessBadgeStyle(state: MarketingReadinessState): string {
+  switch (state) {
+    case "ready_for_marketing":
+      return "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300";
+    case "product_photograph_required":
+      return "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300";
+    case "already_queued":
+    case "active_campaign_exists":
+      return "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300";
+    case "inventory_unavailable":
+    case "inventory_data_stale":
+    case "recommendation_expired":
+      return "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300";
+    case "requires_operator_review":
+    default:
+      return "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-300";
+  }
+}
+
 function CoverBadge({ months }: { months: number }) {
   const isDanger = months > 12;
   return (
@@ -78,8 +150,8 @@ function CoverBadge({ months }: { months: number }) {
       className={cn(
         "inline-flex min-w-[4.5rem] items-center justify-center rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums",
         isDanger
-          ? "bg-[#fdf2f2] text-[#CC2B2B]"
-          : "bg-[#FFF8E6] text-[#B45309]"
+          ? "bg-[#fdf2f2] text-[#CC2B2B] dark:bg-red-950/60 dark:text-red-300"
+          : "bg-[#FFF8E6] text-[#B45309] dark:bg-amber-950/60 dark:text-amber-300"
       )}
     >
       {months.toFixed(1)} mo
@@ -87,23 +159,14 @@ function CoverBadge({ months }: { months: number }) {
   );
 }
 
-function snapshotNumber(
-  snapshot: Record<string, unknown> | null,
-  key: string
-): number | null {
-  if (!snapshot) {
-    return null;
-  }
-  const value = snapshot[key];
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
+const WORKFLOW_STAGES = [
+  { step: "1", label: "Inventory Analysis", sub: "Deterministic score (35/30/20/15)" },
+  { step: "2", label: "Recommendation Approval", sub: "Operator reviews score & readiness" },
+  { step: "3", label: "Marketing Queue", sub: "Deduped, up to 3/week + carry-forward" },
+  { step: "4", label: "Concept Approval", sub: "Content Workspace Gate 1" },
+  { step: "5", label: "Creative Approval", sub: "Content Workspace Gate 2" },
+  { step: "6", label: "Publication Auth", sub: "Final stock & offer revalidation" },
+];
 
 export function ClientOverstockView({
   slug,
@@ -113,15 +176,19 @@ export function ClientOverstockView({
   userEmail,
   loadError = null,
   currentRunStatus,
+  enrichment,
 }: ClientOverstockViewProps) {
   const router = useRouter();
   const approveHref = `/dashboard/${slug}/approve`;
+  const promotionsHref = `/dashboard/${slug}/promotions`;
   const { running, runNow } = useRunNowPipeline(slug);
   const runWouldFeatureOverstock =
     currentRunStatus == null || currentRunStatus === "pending";
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>("recommendations");
   const [onlyOver12, setOnlyOver12] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [postCount, setPostCount] = useState(3);
+  const [postCount, setPostCount] = useState(1);
   const [queued, setQueued] = useState<QueuedOverstockSelection | null>(
     initialQueued
   );
@@ -144,9 +211,7 @@ export function ClientOverstockView({
 
   const visibleItems = useMemo(
     () =>
-      onlyOver12
-        ? items.filter((item) => item.months_of_cover > 12)
-        : items,
+      onlyOver12 ? items.filter((item) => item.months_of_cover > 12) : items,
     [items, onlyOver12]
   );
 
@@ -156,8 +221,7 @@ export function ClientOverstockView({
   );
 
   const selectedExcessValue = useMemo(
-    () =>
-      selectedItems.reduce((sum, item) => sum + item.excess_value_local, 0),
+    () => selectedItems.reduce((sum, item) => sum + item.excess_value_local, 0),
     [selectedItems]
   );
 
@@ -165,17 +229,33 @@ export function ClientOverstockView({
     visibleItems.length > 0 &&
     visibleItems.every((item) => selected.has(item.sku));
 
-  const runActionMode = getRunActionMode(selectedItems.length, queued);
   const actionsBusy = isPending || running || approvingId !== null;
+
+  const topThree = useMemo(
+    () => recommendations.filter((r) => r.rank <= 3),
+    [recommendations]
+  );
+  const alternates = useMemo(
+    () => recommendations.filter((r) => r.rank > 3),
+    [recommendations]
+  );
+
+  const readinessSummary = useMemo(() => {
+    const assessments = Object.values(enrichment?.readinessBySku ?? {});
+    let ready = 0;
+    let photoRequired = 0;
+    for (const a of assessments) {
+      if (a.state === "ready_for_marketing") ready += 1;
+      if (a.state === "product_photograph_required") photoRequired += 1;
+    }
+    return { ready, photoRequired };
+  }, [enrichment?.readinessBySku]);
 
   function toggleSku(sku: string) {
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(sku)) {
-        next.delete(sku);
-      } else {
-        next.add(sku);
-      }
+      if (next.has(sku)) next.delete(sku);
+      else next.add(sku);
       return next;
     });
   }
@@ -184,30 +264,26 @@ export function ClientOverstockView({
     if (allVisibleSelected) {
       setSelected((prev) => {
         const next = new Set(prev);
-        for (const item of visibleItems) {
-          next.delete(item.sku);
-        }
+        for (const item of visibleItems) next.delete(item.sku);
         return next;
       });
       return;
     }
-
     setSelected((prev) => {
       const next = new Set(prev);
-      for (const item of visibleItems) {
-        next.add(item.sku);
-      }
+      for (const item of visibleItems) next.add(item.sku);
       return next;
     });
   }
 
-  async function queueSelection(): Promise<QueuedOverstockSelection> {
+  async function queueSelection(
+    cooldownOverrideReason?: string
+  ): Promise<QueuedOverstockSelection> {
     if (selectedItems.length === 0) {
       throw new Error("Select at least one item to queue.");
     }
-
     const skus = selectedItems.map((item) => item.sku);
-    const count = Math.min(20, Math.max(1, Math.round(postCount) || 1));
+    const count = Math.min(3, Math.max(1, Math.round(postCount) || 1));
 
     const response = await fetch("/api/overstock/queue", {
       method: "POST",
@@ -216,14 +292,29 @@ export function ClientOverstockView({
         skus,
         postCount: count,
         email: userEmail,
+        cooldownOverrideReason,
       }),
     });
     const payload = (await response.json()) as {
-      data: QueuedOverstockSelection | null;
+      data: (QueuedOverstockSelection & { overridable?: boolean }) | null;
       error: string | null;
     };
 
     if (!response.ok || payload.error || !payload.data) {
+      if (
+        response.status === 409 &&
+        payload.data &&
+        "overridable" in payload.data &&
+        payload.data.overridable &&
+        !cooldownOverrideReason
+      ) {
+        const reason = window.prompt(
+          `${payload.error}\n\nEnter a business justification to override the repeat-campaign cooldown:`
+        );
+        if (reason && reason.trim().length >= 5) {
+          return queueSelection(reason.trim());
+        }
+      }
       throw new Error(payload.error ?? "Failed to queue selection.");
     }
 
@@ -231,90 +322,24 @@ export function ClientOverstockView({
   }
 
   function handleQueue() {
-    if (selectedItems.length === 0) {
-      return;
-    }
-
+    if (selectedItems.length === 0) return;
     setActionError(null);
     setSuccessMessage(null);
-
     startTransition(async () => {
       try {
         const data = await queueSelection();
         setQueued(data);
         setSelected(new Set());
         setSuccessMessage(
-          "Queued for the next weekly run. The next weekly run will generate these alongside your regular posts."
+          "Queued for the next weekly campaign. Eligible selections are added alongside the 7 regular marketing concepts."
         );
+        toast.success("Overstock selection queued.");
         router.refresh();
       } catch (error) {
-        setActionError(
-          error instanceof Error ? error.message : "Failed to queue selection."
-        );
-      }
-    });
-  }
-
-  function handleQueueAndRun() {
-    if (selectedItems.length === 0) {
-      return;
-    }
-
-    setActionError(null);
-    setSuccessMessage(null);
-
-    startTransition(async () => {
-      try {
-        const data = await queueSelection();
-        setQueued(data);
-        setSelected(new Set());
-        await runNow();
-      } catch (error) {
-        setActionError(
-          error instanceof Error
-            ? error.message
-            : "Failed to queue and start run."
-        );
-      }
-    });
-  }
-
-  function handleRunOnly() {
-    setActionError(null);
-    void runNow();
-  }
-
-  function handleCancel() {
-    if (!queued) {
-      return;
-    }
-
-    setActionError(null);
-    const id = queued.id;
-
-    startTransition(async () => {
-      try {
-        const response = await fetch("/api/overstock/cancel", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id }),
-        });
-        const payload = (await response.json()) as {
-          data: unknown;
-          error: string | null;
-        };
-
-        if (!response.ok || payload.error) {
-          throw new Error(payload.error ?? "Failed to cancel batch.");
-        }
-
-        setQueued(null);
-        setSuccessMessage(null);
-        router.refresh();
-      } catch (error) {
-        setActionError(
-          error instanceof Error ? error.message : "Failed to cancel batch."
-        );
+        const msg =
+          error instanceof Error ? error.message : "Failed to queue selection.";
+        setActionError(msg);
+        toast.error(msg);
       }
     });
   }
@@ -330,39 +355,35 @@ export function ClientOverstockView({
           method: "POST",
         });
         const payload = (await response.json()) as {
-          data: {
-            recommendations: OverstockRecommendation[];
-            count: number;
-          } | null;
+          data: { recommendations: OverstockRecommendation[]; count: number } | null;
           error: string | null;
         };
-
         if (!response.ok || payload.error || !payload.data) {
           throw new Error(payload.error ?? "Failed to run analysis.");
         }
-
         setRecommendations(payload.data.recommendations);
         setSuccessMessage(
           payload.data.recommendations.length > 0
-            ? `Analysis complete — ${payload.data.recommendations.length} recommendations saved.`
+            ? `Analysis complete — ${payload.data.recommendations.length} recommendations scored (top 3 + 3 alternates).`
             : "Analysis complete — no eligible recommendations after scoring filters."
         );
+        toast.success("Overstock analysis refreshed.");
         router.refresh();
       } catch (error) {
-        setActionError(
-          error instanceof Error ? error.message : "Failed to run analysis."
-        );
+        const msg =
+          error instanceof Error ? error.message : "Failed to run analysis.";
+        setActionError(msg);
+        toast.error(msg);
       } finally {
         setIsAnalyzing(false);
       }
     });
   }
 
-  async function handleApproveRecommendation(rec: OverstockRecommendation) {
-    if (approvingId || getRecommendationLifecycle(rec) !== "recommended") {
-      return;
-    }
-
+  async function handleApproveRecommendation(
+    rec: OverstockRecommendation,
+    cooldownOverrideReason?: string
+  ) {
     setActionError(null);
     setSuccessMessage(null);
     setApprovingId(rec.id);
@@ -373,527 +394,765 @@ export function ClientOverstockView({
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ post_count: 1 }),
+          body: JSON.stringify({
+            post_count: 1,
+            cooldownOverrideReason,
+          }),
         }
       );
       const payload = (await response.json()) as {
-        data: {
-          queuedSelectionId: string;
-          recommendation: OverstockRecommendation;
-          warning?: string;
-        } | null;
+        data: { overridable?: boolean } | null;
         error: string | null;
       };
 
-      if (response.status === 409) {
-        toast.error(
-          payload.error ??
-            "This recommendation is already approved or queued."
-        );
-        setRecommendations((prev) =>
-          prev.map((row) =>
-            row.id === rec.id
-              ? {
-                  ...row,
-                  status: "approved",
-                }
-              : row
-          )
-        );
-        router.refresh();
-        return;
+      if (!response.ok || payload.error) {
+        if (
+          response.status === 409 &&
+          payload.data?.overridable &&
+          !cooldownOverrideReason
+        ) {
+          const reason = window.prompt(
+            `${payload.error}\n\nEnter a business justification to override the repeat-campaign cooldown:`
+          );
+          if (reason && reason.trim().length >= 5) {
+            await handleApproveRecommendation(rec, reason.trim());
+            return;
+          }
+        }
+        throw new Error(payload.error ?? "Failed to approve recommendation.");
       }
 
-      if (!response.ok || payload.error || !payload.data) {
-        throw new Error(
-          payload.error ?? "Failed to approve recommendation."
-        );
-      }
-
-      const { recommendation: approved, warning } = payload.data;
-      setRecommendations((prev) =>
-        prev.map((row) =>
-          row.id === rec.id
-            ? {
-                ...row,
-                ...approved,
-                status: "approved",
-                consumed_by_run_id: approved.consumed_by_run_id ?? null,
-              }
-            : row
-        )
+      const recPrimarySku = rec.skus[0] ?? "SKU";
+      toast.success(`Approved ${recPrimarySku} and queued for the next weekly campaign.`);
+      setSuccessMessage(
+        `Approved ${recPrimarySku} (${rec.product_name}) and added to the marketing queue.`
       );
-
-      toast.success("Approved — will generate in the next run.");
-      if (warning) {
-        toast.warning(
-          "Note: another queued selection will be superseded by this one."
-        );
-        setSuccessMessage(
-          `Approved — will generate in the next run. Note: ${warning}`
-        );
-      } else {
-        setSuccessMessage("Approved — will generate in the next run.");
-      }
       router.refresh();
     } catch (error) {
-      const message =
+      const msg =
         error instanceof Error
           ? error.message
           : "Failed to approve recommendation.";
-      setActionError(message);
-      toast.error(message);
+      setActionError(msg);
+      toast.error(msg);
     } finally {
       setApprovingId(null);
     }
   }
 
-  const primaryRecommendations = recommendations.filter(
-    (row) => row.eligibility_status !== "alternate"
-  );
-  const displayRecommendations =
-    primaryRecommendations.length > 0
-      ? primaryRecommendations
-      : recommendations;
-  const analysisGeneratedAt =
-    recommendations[0]?.analysis_generated_at ?? null;
+  function renderRecommendationCard(
+    rec: OverstockRecommendation,
+    isAlternate: boolean
+  ) {
+    const primarySku = rec.skus[0] ?? "";
+    const skuKey = primarySku.trim().toUpperCase();
+    const readiness = enrichment?.readinessBySku[skuKey];
+    const photo = enrichment?.photoPreviewBySku[skuKey];
+    const promoSummary = enrichment?.promoSummaryBySku[skuKey];
+    const activePost = enrichment?.activePostBySku[skuKey];
+    const aiAngle =
+      rec.ai_review?.narrative ??
+      rec.selection_reason ??
+      null;
 
-  return (
-    <div className="-mx-4 min-h-full bg-[#F3F4F6] px-4 py-2 lg:-mx-8 lg:px-8">
-      <div className="space-y-6">
-        <div>
-          <h2 className="text-2xl font-semibold text-[#111111]">Overstock</h2>
-          <p className="mt-1 text-sm text-[#6B7280]">
-            Select excess inventory to feature in the next content run.
-          </p>
-        </div>
+    const localStock =
+      snapshotNumber(rec.inventory_snapshot, "quantity_available") ?? 0;
+    const totalPosition =
+      snapshotNumber(rec.inventory_snapshot, "stock_position") ?? localStock;
+    const incomingDelta = Math.max(0, totalPosition - localStock);
+    const moc = snapshotNumber(rec.inventory_snapshot, "months_of_cover") ?? 0;
+    const excessUnits =
+      snapshotNumber(rec.inventory_snapshot, "excess_units") ?? 0;
+    const excessValue =
+      snapshotNumber(rec.inventory_snapshot, "excess_value_local") ?? 0;
+    const isApproving = approvingId === rec.id;
+    const canQueue =
+      rec.status === "recommended" &&
+      (!readiness ||
+        readiness.state === "ready_for_marketing" ||
+        readiness.state === "product_photograph_required");
 
-        <Card className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
-          <div className="flex flex-wrap items-start justify-between gap-3">
+    return (
+      <Card
+        key={rec.id}
+        className={cn(
+          "flex flex-col justify-between border-[#E5E7EB] bg-white p-4 dark:border-[#2a2a2a] dark:bg-[#161616]",
+          !isAlternate && "border-l-4 border-l-[#CC2B2B]"
+        )}
+      >
+        <div className="space-y-3">
+          {/* Header with photo thumbnail + SKU + scores */}
+          <div className="flex items-start gap-3">
+            <div className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#E5E7EB] bg-[#f8fafc] dark:border-[#2a2a2a] dark:bg-[#1f1f1f]">
+              {photo?.url ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={photo.url}
+                  alt={rec.product_name}
+                  className="max-h-full max-w-full object-contain p-1"
+                />
+              ) : (
+                <ImageIcon className="h-6 w-6 text-[#9ca3af]" />
+              )}
+              {photo?.confirmedActive ? (
+                <span
+                  title="Confirmed & active product photograph"
+                  className="absolute bottom-0.5 right-0.5 rounded bg-emerald-600 px-1 py-0.5 text-[9px] font-semibold text-white"
+                >
+                  OK
+                </span>
+              ) : photo?.hasSuggested ? (
+                <span
+                  title="Suggested photo awaiting operator confirmation"
+                  className="absolute bottom-0.5 right-0.5 rounded bg-amber-600 px-1 py-0.5 text-[9px] font-semibold text-white"
+                >
+                  REV
+                </span>
+              ) : null}
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-700 dark:bg-[#222] dark:text-slate-300">
+                  #{rec.rank} {isAlternate ? "Alternate" : "Top Pick"}
+                </span>
+                <span className="font-mono text-xs font-semibold text-[#111111] dark:text-white">
+                  {primarySku}
+                </span>
+                <span className="ml-auto rounded-md bg-slate-900 px-2 py-0.5 text-xs font-semibold tabular-nums text-white dark:bg-slate-100 dark:text-slate-900">
+                  Score {Math.round(rec.opportunity_score)}/100
+                </span>
+              </div>
+              <h4
+                className="mt-1 truncate text-sm font-semibold text-[#111111] dark:text-white"
+                title={rec.product_name}
+              >
+                {rec.product_name}
+              </h4>
+
+              {/* Marketing Readiness Badge (Explicitly separate from opportunity score) */}
+              {readiness ? (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                      readinessBadgeStyle(readiness.state)
+                    )}
+                    title={readiness.reasons.join(" ")}
+                  >
+                    {readiness.label}
+                  </span>
+                  {incomingDelta > 0 ? (
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-[#6b7280] dark:bg-[#222] dark:text-slate-400">
+                      +{formatNumber(incomingDelta)} incoming (not advertised)
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Metrics grid */}
+          <div className="grid grid-cols-2 gap-2 rounded-lg bg-[#f8fafc] p-2.5 text-xs dark:bg-[#0f0f0f] sm:grid-cols-4">
             <div>
-              <h3 className="text-base font-semibold text-[#111111]">
-                Recommended campaigns
-              </h3>
-              <p className="mt-1 text-sm text-[#6B7280]">
-                Approve a campaign strategy to generate overstock posts in the
-                next content run. Creative still goes through Approval → Gate 1.
-                {analysisGeneratedAt ? (
-                  <>
-                    {" "}
-                    Last analysis{" "}
-                    <time dateTime={analysisGeneratedAt} suppressHydrationWarning>
-                      {new Date(analysisGeneratedAt).toLocaleString("en-US", {
-                        dateStyle: "medium",
-                        timeStyle: "short",
-                      })}
-                    </time>
-                    .
-                  </>
-                ) : null}
+              <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+                Available (Local)
+              </p>
+              <p className="font-semibold tabular-nums text-[#111111] dark:text-white">
+                {formatNumber(localStock)}
               </p>
             </div>
+            <div>
+              <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+                Total Position
+              </p>
+              <p className="font-semibold tabular-nums text-[#111111] dark:text-white">
+                {formatNumber(totalPosition)}
+              </p>
+            </div>
+            <div>
+              <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+                Months of Cover
+              </p>
+              <p className="font-semibold tabular-nums text-[#111111] dark:text-white">
+                {moc.toFixed(1)} mo
+              </p>
+            </div>
+            <div>
+              <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+                Excess Value
+              </p>
+              <p className="font-semibold tabular-nums text-[#111111] dark:text-white">
+                {formatCurrencyJMD(excessValue)}
+              </p>
+              <p className="text-[10px] tabular-nums text-[#6b7280] dark:text-slate-400">
+                {formatNumber(excessUnits)} excess units
+              </p>
+            </div>
+          </div>
+
+          {/* AI interpretive review */}
+          {aiAngle ? (
+            <div className="space-y-1 text-xs text-[#374151] dark:text-slate-300">
+              <p className="flex items-center gap-1 text-[11px] font-semibold text-[#6b7280] dark:text-slate-400">
+                <Sparkles className="h-3 w-3 text-[#CC2B2B]" />
+                AI Marketing Angle
+              </p>
+              <p className="line-clamp-3 leading-relaxed">{aiAngle}</p>
+            </div>
+          ) : null}
+
+          {/* Promotion / campaign badges */}
+          {promoSummary ? (
+            <div className="flex items-start gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+              <Tag className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                <strong>Coordinated Promotion:</strong> {promoSummary}
+              </span>
+            </div>
+          ) : null}
+
+          {activePost ? (
+            <div className="flex items-center justify-between rounded-md border border-sky-200 bg-sky-50/70 px-2.5 py-1.5 text-[11px] text-sky-900 dark:border-sky-900/50 dark:bg-sky-950/30 dark:text-sky-200">
+              <span>
+                Active campaign concept ({activePost.stage}
+                {activePost.validationStatus === "held" ? " · ON HOLD" : ""})
+              </span>
+              <Link href={approveHref} className="font-semibold underline">
+                Review in Workspace
+              </Link>
+            </div>
+          ) : null}
+
+          {readiness && readiness.reasons.length > 0 && readiness.state !== "ready_for_marketing" ? (
+            <p className="text-[11px] text-[#6b7280] dark:text-slate-400">
+              {readiness.reasons[0]}
+            </p>
+          ) : null}
+        </div>
+
+        {/* Contextual actions */}
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#E5E7EB] pt-3 dark:border-[#2a2a2a]">
+          {canQueue ? (
             <Button
               type="button"
               size="sm"
-              onClick={handleRunAnalysis}
-              disabled={actionsBusy || isAnalyzing}
-              className="bg-[#CC2B2B] text-white hover:bg-[#B02424]"
+              disabled={actionsBusy}
+              onClick={() => void handleApproveRecommendation(rec)}
+              className="bg-[#CC2B2B] text-white hover:bg-[#b02323]"
             >
-              {isAnalyzing ? "Analyzing…" : "Run analysis"}
+              {isApproving ? "Queueing..." : "Approve & Queue"}
             </Button>
-          </div>
-
-          {displayRecommendations.length === 0 ? (
-            <p className="mt-4 text-sm text-[#6B7280]">
-              No scored recommendations yet. Run analysis to generate a ranked
-              shortlist.
-            </p>
           ) : (
-            <ul className="mt-4 divide-y divide-[#E5E7EB] rounded-xl border border-[#E5E7EB]">
-              {displayRecommendations.map((rec) => {
-                const excessValue = snapshotNumber(
-                  rec.inventory_snapshot,
-                  "excess_value_local"
-                );
-                const monthsOfCover = snapshotNumber(
-                  rec.inventory_snapshot,
-                  "months_of_cover"
-                );
-                const sku = rec.skus[0] ?? "—";
-                const lifecycle = getRecommendationLifecycle(rec);
-                const isApproving = approvingId === rec.id;
-
-                return (
-                  <li
-                    key={rec.id}
-                    className="flex flex-wrap items-start gap-3 px-4 py-3"
-                  >
-                    <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#fdf2f2] text-xs font-semibold text-[#CC2B2B]">
-                      #{rec.rank}
-                    </span>
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                        <p className="font-medium text-[#111111]">
-                          {rec.product_name || rec.product_group}
-                        </p>
-                        <p className="font-mono text-xs text-[#6B7280]">
-                          {sku}
-                        </p>
-                        <p className="text-xs text-[#6B7280]">
-                          {rec.product_group}
-                        </p>
-                        {lifecycle === "queued" ? (
-                          <span className="inline-flex items-center rounded-md bg-[#FFFBEB] px-2 py-0.5 text-[11px] font-semibold text-[#B45309] ring-1 ring-inset ring-[#FDE68A]">
-                            Approved — queued for next run
-                          </span>
-                        ) : null}
-                        {lifecycle === "generated" ? (
-                          <span className="inline-flex items-center rounded-md bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-semibold text-[#047857] ring-1 ring-inset ring-[#A7F3D0]">
-                            Content generated
-                          </span>
-                        ) : null}
-                      </div>
-                      <p className="text-sm text-[#374151]">
-                        {rec.selection_reason || "—"}
-                      </p>
-                      <p className="text-xs text-[#6B7280]">
-                        Score{" "}
-                        <span className="font-semibold tabular-nums text-[#111111]">
-                          {Math.round(rec.opportunity_score)}
-                        </span>
-                        {excessValue !== null ? (
-                          <>
-                            {" "}
-                            · Excess {formatCurrencyJMD(excessValue)}
-                          </>
-                        ) : null}
-                        {monthsOfCover !== null ? (
-                          <>
-                            {" "}
-                            · {monthsOfCover.toFixed(1)} mo cover
-                          </>
-                        ) : null}
-                      </p>
-                      {rec.ai_review ? (
-                        <div className="mt-2 space-y-1.5 rounded-lg border border-[#FECACA]/60 bg-[#fdf2f2]/50 px-3 py-2">
-                          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#CC2B2B]">
-                            AI review
-                          </p>
-                          <p className="text-sm text-[#374151]">
-                            {rec.ai_review.narrative}
-                          </p>
-                          <p className="text-xs text-[#6B7280]">
-                            <span className="font-medium text-[#111111]">
-                              Angle:
-                            </span>{" "}
-                            {rec.ai_review.campaign_angle}
-                          </p>
-                          <p className="text-xs text-[#6B7280]">
-                            <span className="font-medium text-[#111111]">
-                              Audience:
-                            </span>{" "}
-                            {rec.ai_review.target_audience}
-                          </p>
-                          <p className="text-xs text-[#6B7280]">
-                            <span className="font-medium text-[#111111]">
-                              Solves:
-                            </span>{" "}
-                            {rec.ai_review.customer_problem}
-                          </p>
-                          {!rec.ai_review.advertisable ? (
-                            <p className="text-xs text-[#9CA3AF]">
-                              AI flag: limited advertising fit
-                              {rec.ai_review.notes
-                                ? ` — ${rec.ai_review.notes}`
-                                : ""}
-                            </p>
-                          ) : null}
-                        </div>
-                      ) : null}
-
-                      <div className="mt-3 space-y-1.5">
-                        {lifecycle === "recommended" ? (
-                          <>
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={() =>
-                                void handleApproveRecommendation(rec)
-                              }
-                              disabled={actionsBusy}
-                              className="bg-[#CC2B2B] text-white hover:bg-[#B02424]"
-                            >
-                              {isApproving
-                                ? "Approving…"
-                                : "Approve & generate"}
-                            </Button>
-                            <p className="text-xs text-[#9CA3AF]">
-                              Approved recommendations generate posts in the
-                              next content run. Review the generated creative
-                              in{" "}
-                              <Link
-                                href={approveHref}
-                                className="font-medium text-[#6B7280] underline-offset-2 hover:underline"
-                              >
-                                Approval → Gate 1
-                              </Link>
-                              .
-                            </p>
-                          </>
-                        ) : null}
-                        {lifecycle === "queued" ? (
-                          <p className="text-xs text-[#6B7280]">
-                            Waiting for the next content run.{" "}
-                            <Link
-                              href={approveHref}
-                              className="font-medium text-[#CC2B2B] underline-offset-2 hover:underline"
-                            >
-                              Open Approval
-                            </Link>
-                          </p>
-                        ) : null}
-                        {lifecycle === "generated" ? (
-                          <p className="text-xs text-[#6B7280]">
-                            <Link
-                              href={approveHref}
-                              className="font-medium text-[#047857] underline-offset-2 hover:underline"
-                            >
-                              View in Approval → Gate 1
-                            </Link>
-                          </p>
-                        ) : null}
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
+            <span className="text-xs font-medium text-[#6b7280] dark:text-slate-400">
+              Status: {rec.status}
+            </span>
           )}
+
+          {!photo?.confirmedActive ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setActiveTab("photos")}
+              className="text-xs"
+            >
+              <Camera className="mr-1.5 h-3.5 w-3.5" />
+              {photo?.hasSuggested ? "Confirm Photo" : "Review Photos"}
+            </Button>
+          ) : null}
+
+          {activePost ? (
+            <Link href={approveHref}>
+              <Button type="button" size="sm" variant="outline" className="text-xs">
+                Open Content Workspace
+              </Button>
+            </Link>
+          ) : null}
+        </div>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold text-[#111111] dark:text-white">
+            Overstock &amp; Inventory Marketing
+          </h1>
+          <p className="mt-1 text-sm text-[#6b7280] dark:text-slate-400">
+            Deterministic inventory opportunity scoring, marketing readiness,
+            photo verification, promotion coordination, and campaign queueing.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Link href={promotionsHref}>
+            <Button type="button" variant="outline" size="sm">
+              <Tag className="mr-1.5 h-4 w-4" />
+              Promotions
+            </Button>
+          </Link>
+          <Link href={approveHref}>
+            <Button type="button" variant="outline" size="sm">
+              Content Workspace
+            </Button>
+          </Link>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={actionsBusy || isAnalyzing}
+            onClick={handleRunAnalysis}
+          >
+            <RefreshCw
+              className={cn("mr-1.5 h-4 w-4", isAnalyzing && "animate-spin")}
+            />
+            {isAnalyzing ? "Analyzing..." : "Refresh Analysis"}
+          </Button>
+          {queued && runWouldFeatureOverstock ? (
+            <Button
+              type="button"
+              size="sm"
+              disabled={actionsBusy}
+              onClick={() => void runNow()}
+              className="bg-[#CC2B2B] text-white hover:bg-[#b02323]"
+            >
+              <Play className="mr-1.5 h-4 w-4" />
+              {running ? "Starting..." : "Run Weekly Campaign"}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Clear 6-stage lifecycle strip */}
+      <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#E5E7EB] bg-white p-3 dark:border-[#2a2a2a] dark:bg-[#161616] md:grid-cols-3 lg:grid-cols-6">
+        {WORKFLOW_STAGES.map((stage) => (
+          <div key={stage.step} className="flex items-start gap-2">
+            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#CC2B2B]/10 text-[11px] font-bold text-[#CC2B2B]">
+              {stage.step}
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold text-[#111111] dark:text-white">
+                {stage.label}
+              </p>
+              <p className="truncate text-[10px] text-[#6b7280] dark:text-slate-400">
+                {stage.sub}
+              </p>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Summary KPI strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-7">
+        <Card className="border-[#E5E7EB] bg-white p-3.5 dark:border-[#2a2a2a] dark:bg-[#161616]">
+          <p className="flex items-center gap-1 text-[11px] font-medium text-[#6b7280] dark:text-slate-400">
+            <Clock className="h-3.5 w-3.5" />
+            Last ERP Sync
+          </p>
+          <p className="mt-1 text-xs font-semibold text-[#111111] dark:text-white">
+            {enrichment?.lastInventorySyncAt
+              ? formatUtcTimestamp(enrichment.lastInventorySyncAt)
+              : "Unavailable"}
+          </p>
+          <span
+            className={cn(
+              "mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold",
+              enrichment?.inventorySyncStale
+                ? "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300"
+                : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+            )}
+          >
+            {enrichment?.inventorySyncStale ? "Stale / Check Sync" : "Fresh"}
+          </span>
         </Card>
 
-        {queued ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-3 text-sm text-[#92400E]">
-            <div className="min-w-0 space-y-1">
-              <p>
-                <span className="font-semibold">{queued.post_count}</span> posts
-                across{" "}
-                <span className="font-semibold">{queued.skus.length}</span> items
-                queued for the next run
+        <Card className="border-[#E5E7EB] bg-white p-3.5 dark:border-[#2a2a2a] dark:bg-[#161616]">
+          <p className="text-[11px] font-medium text-[#6b7280] dark:text-slate-400">
+            Scored Picks
+          </p>
+          <p className="mt-1 text-xl font-semibold tabular-nums text-[#111111] dark:text-white">
+            {topThree.length} + {alternates.length}
+          </p>
+          <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+            Top 3 + alternates
+          </p>
+        </Card>
+
+        <Card className="border-[#E5E7EB] bg-white p-3.5 dark:border-[#2a2a2a] dark:bg-[#161616]">
+          <p className="text-[11px] font-medium text-[#6b7280] dark:text-slate-400">
+            Marketing Ready
+          </p>
+          <p className="mt-1 text-xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+            {readinessSummary.ready}
+          </p>
+          <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+            Confirmed photo + stock
+          </p>
+        </Card>
+
+        <Card
+          onClick={() => setActiveTab("photos")}
+          className="cursor-pointer border-[#E5E7EB] bg-white p-3.5 transition hover:border-amber-400 dark:border-[#2a2a2a] dark:bg-[#161616]"
+        >
+          <p className="text-[11px] font-medium text-[#6b7280] dark:text-slate-400">
+            Photo Review Needed
+          </p>
+          <p className="mt-1 text-xl font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+            {enrichment?.photoConfirmRequiredCount ?? 0}
+          </p>
+          <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+            Click to review photos
+          </p>
+        </Card>
+
+        <Card className="border-[#E5E7EB] bg-white p-3.5 dark:border-[#2a2a2a] dark:bg-[#161616]">
+          <p className="text-[11px] font-medium text-[#6b7280] dark:text-slate-400">
+            Queued Selections
+          </p>
+          <p className="mt-1 text-xl font-semibold tabular-nums text-[#111111] dark:text-white">
+            {enrichment?.queuedSelections.length ?? (queued ? 1 : 0)}
+          </p>
+          <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+            Cap: {enrichment?.policy.maxWeeklyOverstockConcepts ?? 3}/week
+          </p>
+        </Card>
+
+        <Card className="border-[#E5E7EB] bg-white p-3.5 dark:border-[#2a2a2a] dark:bg-[#161616]">
+          <p className="text-[11px] font-medium text-[#6b7280] dark:text-slate-400">
+            Active Campaigns
+          </p>
+          <p className="mt-1 text-xl font-semibold tabular-nums text-sky-600 dark:text-sky-400">
+            {enrichment?.activeOverstockCampaignCount ?? 0}
+          </p>
+          <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+            In Content Workspace
+          </p>
+        </Card>
+
+        <Card className="border-[#E5E7EB] bg-white p-3.5 dark:border-[#2a2a2a] dark:bg-[#161616]">
+          <p className="text-[11px] font-medium text-[#6b7280] dark:text-slate-400">
+            Expired / Disqualified
+          </p>
+          <p className="mt-1 text-xl font-semibold tabular-nums text-[#6b7280] dark:text-slate-400">
+            {enrichment?.expiredOrDisqualifiedCount ?? 0}
+          </p>
+          <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+            Historical lifecycle
+          </p>
+        </Card>
+      </div>
+
+      {/* Alerts */}
+      {loadError ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+          {loadError}
+        </div>
+      ) : null}
+      {actionError ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+          {actionError}
+        </div>
+      ) : null}
+      {successMessage ? (
+        <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span>{successMessage}</span>
+        </div>
+      ) : null}
+      {enrichment && enrichment.promotionConflicts.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              <strong>{enrichment.promotionConflicts.length} promotional conflict(s)</strong>{" "}
+              detected with overstock SKUs. Review before generating campaigns.
+            </span>
+          </div>
+          <Link href={promotionsHref} className="font-semibold underline">
+            Review conflicts
+          </Link>
+        </div>
+      ) : null}
+
+      {/* Queue Reconciliation Panel */}
+      {enrichment ? (
+        <OverstockQueueReconciliationPanel
+          queuedSelections={enrichment.queuedSelections}
+          reconciliation={enrichment.reconciliation}
+          maxWeeklyOverstockConcepts={
+            enrichment.policy.maxWeeklyOverstockConcepts
+          }
+          onReconciled={() => router.refresh()}
+        />
+      ) : null}
+
+      {/* Navigation Tabs */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#E5E7EB] pb-2 dark:border-[#2a2a2a]">
+        {(
+          [
+            {
+              id: "recommendations",
+              label: `Recommendations (${recommendations.length})`,
+              icon: Sparkles,
+            },
+            {
+              id: "inventory",
+              label: `Manual Queue & Inventory (${items.length})`,
+              icon: Package,
+            },
+            {
+              id: "photos",
+              label: `Photo Review (${enrichment?.photoConfirmRequiredCount ?? 0} priority)`,
+              icon: Camera,
+            },
+            {
+              id: "performance",
+              label: "Performance",
+              icon: BarChart3,
+            },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors",
+                active
+                  ? "bg-[#CC2B2B] text-white"
+                  : "text-[#6b7280] hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-[#1f1f1f]"
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Tab 1: Recommendations & Marketing Readiness */}
+      {activeTab === "recommendations" ? (
+        <div className="space-y-6">
+          {recommendations.length === 0 ? (
+            <Card className="border-[#E5E7EB] bg-white px-6 py-12 text-center dark:border-[#2a2a2a] dark:bg-[#161616]">
+              <Layers className="mx-auto mb-3 h-8 w-8 text-[#9ca3af]" />
+              <p className="text-sm font-medium text-[#111111] dark:text-white">
+                No scored overstock recommendations yet
               </p>
-              {!runWouldFeatureOverstock ? (
-                <p className="text-xs text-[#6B7280]">
-                  This week&apos;s content is already generated. Queued overstock
-                  will feature in next week&apos;s run.
-                </p>
-              ) : null}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {runWouldFeatureOverstock && runActionMode === "run_only" ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={handleRunOnly}
-                  disabled={actionsBusy}
-                  className="bg-[#CC2B2B] text-white hover:bg-[#B02424]"
-                >
-                  <Play className="h-3.5 w-3.5" aria-hidden />
-                  {running ? "Starting..." : "Run now"}
-                </Button>
-              ) : null}
+              <p className="mx-auto mt-1 max-w-md text-xs text-[#6b7280] dark:text-slate-400">
+                Run deterministic overstock analysis to score eligible items
+                (35% excess value, 30% velocity, 20% months of cover, 15% excess
+                units) and generate AI marketing angles.
+              </p>
               <Button
                 type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleCancel}
-                disabled={actionsBusy}
-                className="border-[#F59E0B]/40 bg-white text-[#B45309] hover:bg-[#FFFBEB]"
+                onClick={handleRunAnalysis}
+                disabled={isAnalyzing}
+                className="mt-4 bg-[#CC2B2B] text-white hover:bg-[#b02323]"
               >
-                Cancel batch
+                {isAnalyzing ? "Analyzing..." : "Run Overstock Analysis"}
               </Button>
-            </div>
-          </div>
-        ) : null}
+            </Card>
+          ) : (
+            <>
+              <section className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold uppercase tracking-wider text-[#6b7280] dark:text-slate-400">
+                    Top 3 Recommendations
+                  </h2>
+                  <span className="text-xs text-[#6b7280] dark:text-slate-400">
+                    Deterministic score is kept separate from marketing readiness
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                  {topThree.map((rec) => renderRecommendationCard(rec, false))}
+                </div>
+              </section>
 
-        {successMessage ? (
-          <div
-            role="status"
-            className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3 text-sm text-[#15803D]"
-          >
-            {successMessage}
-          </div>
-        ) : null}
+              {alternates.length > 0 ? (
+                <section className="space-y-3">
+                  <h2 className="text-sm font-semibold uppercase tracking-wider text-[#6b7280] dark:text-slate-400">
+                    Alternative Recommendations ({alternates.length})
+                  </h2>
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                    {alternates.map((rec) =>
+                      renderRecommendationCard(rec, true)
+                    )}
+                  </div>
+                </section>
+              ) : null}
+            </>
+          )}
+        </div>
+      ) : null}
 
-        {actionError ? (
-          <div
-            role="alert"
-            className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm text-[#DC2626]"
-          >
-            {actionError}
-          </div>
-        ) : null}
-
-        {loadError ? (
-          <div
-            role="alert"
-            className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm text-[#DC2626]"
-          >
-            Could not load overstock data: {loadError}
-          </div>
-        ) : null}
-
-        {items.length === 0 && !loadError ? (
-          <Card className="rounded-2xl border border-[#E5E7EB] bg-white px-6 py-16 text-center shadow-sm">
-            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-[#fdf2f2]">
-              <Package className="h-6 w-6 text-[#CC2B2B]" />
-            </div>
-            <p className="text-sm text-[#6B7280]">
-              No overstocked items right now.
-            </p>
-          </Card>
-        ) : items.length > 0 ? (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-[#374151]">
+      {/* Tab 2: Manual Queue & Full Eligible Inventory */}
+      {activeTab === "inventory" ? (
+        <Card className="border-[#E5E7EB] bg-white p-4 dark:border-[#2a2a2a] dark:bg-[#161616]">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-[#374151] dark:text-slate-300">
                 <input
                   type="checkbox"
                   checked={onlyOver12}
-                  onChange={(event) => setOnlyOver12(event.target.checked)}
-                  className="h-4 w-4 rounded border-[#D1D5DB] text-[#CC2B2B] focus:ring-[#CC2B2B]/20"
+                  onChange={(e) => setOnlyOver12(e.target.checked)}
                 />
-                Only show over 12 months of cover
+                Only &gt; 12 months cover
               </label>
-              <p className="text-sm text-[#6B7280]">
-                {formatNumber(visibleItems.length)} items
-              </p>
+              <span className="text-xs text-[#6b7280] dark:text-slate-400">
+                {visibleItems.length} eligible SKUs
+              </span>
             </div>
 
-            {selectedItems.length > 0 ? (
-              <div className="sticky bottom-4 z-10 flex flex-wrap items-center gap-4 rounded-2xl border border-[#E5E7EB] bg-white px-4 py-3 shadow-lg sm:px-5">
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium text-[#111111]">
-                    {selectedItems.length} items selected
-                  </p>
-                  <p className="text-sm text-[#6B7280]">
-                    Combined excess{" "}
-                    <span className="font-semibold text-[#111111]">
-                      {formatCurrencyJMD(selectedExcessValue)}
-                    </span>
-                  </p>
-                </div>
-                <label className="flex items-center gap-2 text-sm text-[#374151]">
-                  <span className="whitespace-nowrap">Posts for this batch</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={postCount}
-                    onChange={(event) =>
-                      setPostCount(Number(event.target.value) || 1)
-                    }
-                    className="h-9 w-16 rounded-lg border border-[#E5E7EB] bg-white px-2 text-center tabular-nums text-[#111111] focus:border-[#CC2B2B] focus:outline-none focus:ring-2 focus:ring-[#CC2B2B]/20"
-                  />
-                </label>
-                <Button
-                  type="button"
-                  onClick={handleQueue}
-                  disabled={actionsBusy}
-                  className="bg-[#CC2B2B] text-white hover:bg-[#B02424]"
-                >
-                  {isPending && !running ? "Queuing…" : "Queue for next run"}
-                </Button>
-                {runWouldFeatureOverstock &&
-                runActionMode === "queue_and_run" ? (
-                  <Button
-                    type="button"
-                    onClick={handleQueueAndRun}
-                    disabled={actionsBusy}
-                    className="bg-[#CC2B2B] text-white hover:bg-[#B02424]"
-                  >
-                    <Play className="h-3.5 w-3.5" aria-hidden />
-                    {running ? "Starting..." : "Queue & run now"}
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedItems.length > 0 ? (
+                <span className="text-xs text-[#374151] dark:text-slate-300">
+                  {selectedItems.length} selected (
+                  {formatCurrencyJMD(selectedExcessValue)} excess)
+                </span>
+              ) : null}
+              <label className="flex items-center gap-1.5 text-xs text-[#6b7280] dark:text-slate-400">
+                Posts
+                <input
+                  type="number"
+                  min={1}
+                  max={3}
+                  value={postCount}
+                  onChange={(e) => setPostCount(Number(e.target.value) || 1)}
+                  className="h-8 w-14 rounded border border-[#E5E7EB] bg-white px-2 text-xs dark:border-[#2a2a2a] dark:bg-[#0a0a0a]"
+                />
+              </label>
+              <Button
+                type="button"
+                size="sm"
+                disabled={selectedItems.length === 0 || actionsBusy}
+                onClick={handleQueue}
+                className="bg-[#CC2B2B] text-white hover:bg-[#b02323]"
+              >
+                Queue Selected
+              </Button>
+            </div>
+          </div>
 
-            <Card className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white p-0 shadow-sm">
-              {visibleItems.length === 0 ? (
-                <div className="px-6 py-10 text-center text-sm text-[#6B7280]">
-                  No items match the current filter.
-                </div>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead className="w-10">
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow className="border-[#E5E7EB] dark:border-[#2a2a2a]">
+                  <TableHead className="w-10">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAll}
+                      aria-label="Select all visible overstock items"
+                    />
+                  </TableHead>
+                  <TableHead>SKU / Product</TableHead>
+                  <TableHead>Readiness</TableHead>
+                  <TableHead className="text-right">Available (Local)</TableHead>
+                  <TableHead className="text-right">Total Position</TableHead>
+                  <TableHead className="text-right">Cover</TableHead>
+                  <TableHead className="text-right">Excess Units</TableHead>
+                  <TableHead className="text-right">Excess Value</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {visibleItems.slice(0, 100).map((item) => {
+                  const skuKey = item.sku.trim().toUpperCase();
+                  const readiness = enrichment?.readinessBySku[skuKey];
+                  const totalPos =
+                    item.stock_position ?? item.quantity_available;
+                  return (
+                    <TableRow
+                      key={item.sku}
+                      className="border-[#E5E7EB] dark:border-[#2a2a2a]"
+                    >
+                      <TableCell>
                         <input
                           type="checkbox"
-                          checked={allVisibleSelected}
-                          onChange={toggleSelectAll}
-                          aria-label="Select all visible rows"
-                          className="h-4 w-4 rounded border-[#D1D5DB] text-[#CC2B2B] focus:ring-[#CC2B2B]/20"
+                          checked={selected.has(item.sku)}
+                          onChange={() => toggleSku(item.sku)}
+                          aria-label={`Select ${item.sku}`}
                         />
-                      </TableHead>
-                      <TableHead>SKU</TableHead>
-                      <TableHead>Product name</TableHead>
-                      <TableHead className="text-right">Qty available</TableHead>
-                      <TableHead className="text-center">
-                        Months of cover
-                      </TableHead>
-                      <TableHead className="text-right">Excess units</TableHead>
-                      <TableHead className="text-right">
-                        Excess value J$
-                      </TableHead>
+                      </TableCell>
+                      <TableCell>
+                        <div className="font-mono text-xs font-semibold text-[#111111] dark:text-white">
+                          {item.sku}
+                        </div>
+                        <div className="max-w-[260px] truncate text-xs text-[#6b7280] dark:text-slate-400">
+                          {item.product_name}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        {readiness ? (
+                          <span
+                            className={cn(
+                              "inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                              readinessBadgeStyle(readiness.state)
+                            )}
+                            title={readiness.reasons.join(" ")}
+                          >
+                            {readiness.label}
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right text-xs font-semibold tabular-nums">
+                        {formatNumber(item.quantity_available)}
+                      </TableCell>
+                      <TableCell className="text-right text-xs tabular-nums text-[#6b7280] dark:text-slate-400">
+                        {formatNumber(totalPos)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <CoverBadge months={item.months_of_cover} />
+                      </TableCell>
+                      <TableCell className="text-right text-xs tabular-nums">
+                        {formatNumber(item.excess_units)}
+                      </TableCell>
+                      <TableCell className="text-right text-xs font-medium tabular-nums">
+                        {formatCurrencyJMD(item.excess_value_local)}
+                      </TableCell>
                     </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {visibleItems.map((item) => {
-                      const isSelected = selected.has(item.sku);
-                      return (
-                        <TableRow
-                          key={item.sku}
-                          data-state={isSelected ? "selected" : undefined}
-                          className={cn(
-                            isSelected && "bg-[#fdf2f2]/70 hover:bg-[#fdf2f2]"
-                          )}
-                        >
-                          <TableCell>
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              onChange={() => toggleSku(item.sku)}
-                              aria-label={`Select ${item.sku}`}
-                              className="h-4 w-4 rounded border-[#D1D5DB] text-[#CC2B2B] focus:ring-[#CC2B2B]/20"
-                            />
-                          </TableCell>
-                          <TableCell className="font-mono text-sm font-semibold text-[#111111]">
-                            {item.sku}
-                          </TableCell>
-                          <TableCell className="max-w-[280px] whitespace-normal break-words text-sm text-[#374151]">
-                            {item.product_name || "—"}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums">
-                            {formatNumber(item.quantity_available)}
-                          </TableCell>
-                          <TableCell className="text-center">
-                            <CoverBadge months={item.months_of_cover} />
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums">
-                            {formatNumber(item.excess_units)}
-                          </TableCell>
-                          <TableCell className="text-right font-semibold tabular-nums text-[#111111]">
-                            {formatCurrencyJMD(item.excess_value_local)}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              )}
-            </Card>
-          </>
-        ) : null}
-      </div>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        </Card>
+      ) : null}
+
+      {/* Tab 3: Prioritized Overstock Photo Review */}
+      {activeTab === "photos" ? (
+        <Card className="border-[#E5E7EB] bg-white p-5 dark:border-[#2a2a2a] dark:bg-[#161616]">
+          <div className="mb-4">
+            <h2 className="text-base font-semibold text-[#111111] dark:text-white">
+              Overstock Product Photograph Review
+            </h2>
+            <p className="mt-1 text-xs text-[#6b7280] dark:text-slate-400">
+              Suggested and ambiguous product photographs matching eligible
+              overstock SKUs are prioritized below. Visual verification and
+              explicit operator confirmation are required — photos are never
+              automatically confirmed or activated.
+            </p>
+          </div>
+          <ProductPhotoLibrary
+            companySlug={slug}
+            initialFilter="overstock_priority"
+          />
+        </Card>
+      ) : null}
+
+      {/* Tab 4: Initial Read-Only Performance Reporting */}
+      {activeTab === "performance" && enrichment ? (
+        <OverstockPerformancePanel report={enrichment.performanceReport} />
+      ) : null}
     </div>
   );
 }
