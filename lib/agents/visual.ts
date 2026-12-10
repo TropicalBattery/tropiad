@@ -495,12 +495,17 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
           if (!isVideoProductionEnabled()) {
             throw new Error(videoUnavailableMessage());
           }
-          const {
-            enqueueOrResumeCinematicVideoJob,
-            executeCinematicVideoForPost,
-          } = await import("@/lib/video/cinematic/runner");
+          const { isPreviewDeployment, previewDeploymentBlockedMessage } =
+            await import("@/lib/api/demo-mode");
+          if (isPreviewDeployment()) {
+            throw new Error(previewDeploymentBlockedMessage());
+          }
 
           if (process.env.CINEMATIC_VIDEO_EXECUTION_MODE === "worker") {
+            const {
+              enqueueOrResumeCinematicVideoJob,
+              triggerVideoWorkerBestEffort,
+            } = await import("@/lib/video/cinematic/enqueue");
             const queued = await enqueueOrResumeCinematicVideoJob({
               postId,
               companyId,
@@ -524,6 +529,7 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
                 errorMessage: null,
               });
             }
+            triggerVideoWorkerBestEffort();
             logStep(
               postId,
               `cinematic video job queued for dedicated worker (${queued.jobId})`
@@ -531,6 +537,9 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
             return;
           }
 
+          const { executeCinematicVideoForPost } = await import(
+            "@/lib/video/cinematic/runner"
+          );
           await executeCinematicVideoForPost({ postId });
           if (claimToken) {
             await releaseGenerationClaim({

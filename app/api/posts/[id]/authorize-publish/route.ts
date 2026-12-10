@@ -7,7 +7,9 @@ import { publishPost } from "@/lib/agents/scheduler";
 import {
   assertPublishingAllowed,
   demoAutomationPausedMessage,
-  isDemoMode,
+  isPreviewDeployment,
+  isPublishingEnabled,
+  previewDeploymentBlockedMessage,
 } from "@/lib/api/demo-mode";
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { requirePostMutationAccess } from "@/lib/api/require-post-access";
@@ -109,7 +111,11 @@ export async function POST(request: Request, { params }: RouteContext) {
       );
     }
 
-    if (isDemoMode() || process.env.TROPIAD_PUBLISHING_ENABLED === "false") {
+    if (isPreviewDeployment()) {
+      return apiError(previewDeploymentBlockedMessage(), 403);
+    }
+
+    if (!isPublishingEnabled()) {
       return apiError(
         `Cannot authorize publication while publishing is disabled. ${demoAutomationPausedMessage()}`,
         403

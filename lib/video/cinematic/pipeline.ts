@@ -65,6 +65,51 @@ export class LeaseLostError extends Error {
   }
 }
 
+export class JobAlreadyLeasedError extends Error {
+  readonly jobId: string;
+
+  constructor(jobId: string, detail?: string) {
+    super(
+      detail ??
+        `Cinematic video job ${jobId} is already leased by another worker; preventing duplicate execution.`
+    );
+    this.name = "JobAlreadyLeasedError";
+    this.jobId = jobId;
+  }
+}
+
+/**
+ * Remove orphaned `tropiad-cinematic-*` temp directories older than `maxAgeMs`
+ * from os.tmpdir() so warm serverless instances never exhaust ephemeral /tmp storage.
+ */
+export function cleanupStaleCinematicTempDirs(
+  maxAgeMs = 45 * 60 * 1000,
+  baseDir = os.tmpdir()
+): number {
+  let removed = 0;
+  try {
+    const now = Date.now();
+    for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith("tropiad-cinematic-")) {
+        continue;
+      }
+      const fullPath = path.join(baseDir, entry.name);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (now - stat.mtimeMs >= maxAgeMs) {
+          fs.rmSync(fullPath, { recursive: true, force: true });
+          removed += 1;
+        }
+      } catch {
+        // Ignore racing or inaccessible temp directories
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+  return removed;
+}
+
 export interface CinematicJobRepository {
   getCampaignCommittedCredits(runId: string | null): Promise<number>;
   renewLease?(params: {
@@ -145,6 +190,7 @@ export type RunCinematicPipelineResult = {
   validation: CinematicValidationReport | null;
   captionCues: CaptionCue[];
   errorMessage: string | null;
+  leaseLost?: boolean;
 };
 
 function sleep(ms: number): Promise<void> {
@@ -289,6 +335,7 @@ export async function runCinematicVideoPipeline(
   input: RunCinematicPipelineInput,
   deps: CinematicPipelineDeps
 ): Promise<RunCinematicPipelineResult> {
+  const autoCreatedWorkDir = !input.workDir;
   const workDir =
     input.workDir ??
     fs.mkdtempSync(path.join(os.tmpdir(), `tropiad-cinematic-${input.postId.slice(0, 8)}-`));
@@ -915,6 +962,7 @@ export async function runCinematicVideoPipeline(
         validation: metrics.validation,
         captionCues: [],
         errorMessage: err.message,
+        leaseLost: true,
       };
     }
 
@@ -941,6 +989,14 @@ export async function runCinematicVideoPipeline(
       captionCues: [],
       errorMessage: message,
     };
+  } finally {
+    if (autoCreatedWorkDir) {
+      try {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      } catch {
+        // Non-fatal cleanup on serverless /tmp
+      }
+    }
   }
 }
 

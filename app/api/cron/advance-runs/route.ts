@@ -1,3 +1,7 @@
+import {
+  isPreviewDeployment,
+  previewDeploymentBlockedMessage,
+} from "@/lib/api/demo-mode";
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { recoverAwaitingConnectionPosts } from "@/lib/agents/connection-recovery";
 import { advanceRun } from "@/lib/agents/run-processor";
@@ -32,6 +36,15 @@ function delay(ms: number): Promise<void> {
 export async function GET(request: Request) {
   if (!verifyCronAuth(request)) {
     return apiError("Unauthorized", 401);
+  }
+
+  // Preview deployment protection: never process production campaign jobs on Vercel Preview.
+  if (isPreviewDeployment()) {
+    return apiSuccess({
+      previewBlocked: true,
+      advanced: false,
+      message: previewDeploymentBlockedMessage(),
+    });
   }
 
   // Meeting / demo safety: skip content-run advancement and publishing sweeps.

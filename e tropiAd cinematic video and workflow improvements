@@ -1,0 +1,208 @@
+ .gitignore                                         |    3 [32m+[m
+ .../admin/clients/[slug]/campaign/process/route.ts |  256 [32m++++[m
+ app/api/admin/clients/[slug]/campaign/route.ts     |   95 [32m++[m
+ app/api/admin/clients/[slug]/run-now/route.ts      |   51 [32m+[m[31m-[m
+ .../dashboard/[company]/product-photos/route.ts    |    9 [32m+[m
+ app/api/dashboard/[company]/workspace/route.ts     |  160 [32m++[m[31m-[m
+ app/api/overstock/performance/route.ts             |   39 [32m+[m
+ app/api/overstock/queue/route.ts                   |   35 [32m+[m[31m-[m
+ .../recommendations/[id]/approve/route.ts          |   29 [32m+[m[31m-[m
+ app/api/overstock/reconcile/route.ts               |  199 [32m+++[m
+ app/api/posts/[id]/approve/route.ts                |   67 [32m+[m[31m-[m
+ app/api/posts/[id]/archive/route.ts                |    8 [32m+[m[31m-[m
+ app/api/posts/[id]/authorize-publish/route.ts      |   21 [32m+[m[31m-[m
+ app/api/posts/[id]/edit/route.ts                   |   17 [32m+[m[31m-[m
+ app/api/posts/[id]/production-progress/route.ts    |  213 [32m+++[m
+ app/api/posts/[id]/publish/route.ts                |   18 [32m+[m[31m-[m
+ app/api/posts/[id]/reject/route.ts                 |   39 [32m+[m[31m-[m
+ app/api/posts/[id]/resume-production/route.ts      |  200 [32m+++[m
+ app/api/posts/[id]/retry-production/route.ts       |    6 [32m+[m[31m-[m
+ app/api/promotions/[id]/route.ts                   |   56 [32m+[m[31m-[m
+ app/api/promotions/route.ts                        |   61 [32m+[m[31m-[m
+ app/dashboard/[company]/approve/page.tsx           |  153 [32m+[m[31m-[m
+ app/dashboard/[company]/overstock/page.tsx         |  280 [32m+++[m[31m-[m
+ app/dashboard/[company]/promotions/page.tsx        |   19 [32m+[m[31m-[m
+ app/favicon.ico                                    |  Bin [31m274[m -> [32m0[m bytes
+ app/layout.tsx                                     |    4 [32m+[m[31m-[m
+ app/phase3-preview/workspace/page.tsx              |   43 [32m+[m[31m-[m
+ components/client/ClientOverstockView.tsx          | 1507 [32m++++++++++++[m[31m--------[m
+ components/client/ClientPromotionsView.tsx         |  285 [32m+++[m[31m-[m
+ components/client/OverstockPerformancePanel.tsx    |  223 [32m+++[m
+ .../client/OverstockQueueReconciliationPanel.tsx   |  242 [32m++++[m
+ components/dashboard/ProductPhotoLibrary.tsx       |   95 [32m+[m[31m-[m
+ components/dashboard/PromotionForm.tsx             |  138 [32m+[m[31m-[m
+ components/layout/ClientLayout.tsx                 |    2 [32m+[m[31m-[m
+ components/workspace/CampaignProgressPanel.tsx     |  632 [32m++++++++[m
+ components/workspace/CarouselPreview.tsx           |    2 [32m+[m[31m-[m
+ components/workspace/ContentCard.tsx               |  801 [32m++++++++++[m[31m-[m
+ components/workspace/ContentDetailDrawer.tsx       |  588 [32m+++++++[m[31m-[m
+ components/workspace/ContentWorkspace.tsx          |  452 [32m+++++[m[31m-[m
+ components/workspace/PostMedia.tsx                 |  292 [32m+++[m[31m-[m
+ components/workspace/ProductionProgress.tsx        |  712 [32m++++++++[m[31m-[m
+ components/workspace/WorkspaceFilters.tsx          |  152 [32m+[m[31m-[m
+ components/workspace/WorkspaceSummary.tsx          |  236 [32m++[m[31m-[m
+ lib/agents/campaign-progress.test.ts               |  184 [32m+++[m
+ lib/agents/campaign-progress.ts                    |  706 [32m+++++++++[m
+ lib/agents/campaign-reliability.test.ts            |  898 [32m++++++++++++[m
+ lib/agents/config.ts                               |   16 [32m+[m[31m-[m
+ lib/agents/copywriter.ts                           |  486 [32m+++++[m[31m--[m
+ lib/agents/run-advancement.test.ts                 |   52 [32m+[m
+ lib/agents/run-advancement.ts                      |  329 [32m+++++[m
+ lib/agents/run-processor.ts                        |  712 [32m+++++++[m[31m--[m
+ lib/agents/run-steps.ts                            |  416 [32m+++++[m[31m-[m
+ lib/agents/scheduler.ts                            |   16 [32m+[m
+ lib/agents/structured-json.test.ts                 |   21 [32m+[m
+ lib/agents/structured-json.ts                      |   17 [32m+[m[31m-[m
+ lib/agents/trend-scout.ts                          |   11 [32m+[m
+ lib/agents/visual.ts                               |  346 [32m++++[m[31m-[m
+ lib/api/agents.ts                                  |   11 [32m+[m[31m-[m
+ lib/api/require-post-access.test.ts                |    6 [32m+[m
+ lib/api/require-post-access.ts                     |   51 [32m+[m[31m-[m
+ lib/api/response.ts                                |    4 [32m+[m[31m-[m
+ lib/auth/session.ts                                |  139 [32m+[m[31m-[m
+ lib/content/campaign-title.test.ts                 |   27 [32m+[m
+ lib/content/campaign-title.ts                      |   58 [32m+[m
+ lib/content/capabilities.ts                        |   46 [32m+[m
+ lib/content/reconcile.test.ts                      |  122 [32m++[m
+ lib/content/reconcile.ts                           |   77 [32m+[m
+ lib/content/recovery.test.ts                       |  196 [32m+++[m
+ lib/content/recovery.ts                            |  204 [32m+++[m
+ lib/content/status.test.ts                         |   31 [32m+[m[31m-[m
+ lib/content/status.ts                              |  168 [32m++[m[31m-[m
+ lib/content/user-errors.ts                         |   79 [32m+[m
+ lib/content/workspace.test.ts                      |   20 [32m+[m[31m-[m
+ lib/content/workspace.ts                           |  185 [32m++[m[31m-[m
+ lib/creative/backgrounds.ts                        |   40 [32m+[m[31m-[m
+ lib/creative/carousel/compose-slide.test.ts        |    9 [32m+[m[31m-[m
+ lib/creative/carousel/compose-slide.ts             |  170 [32m+[m[31m--[m
+ lib/creative/carousel/document.test.ts             |   36 [32m+[m
+ lib/creative/carousel/document.ts                  |  125 [32m+[m[31m-[m
+ lib/creative/carousel/produce.ts                   |   82 [32m+[m[31m-[m
+ lib/creative/compose.ts                            |  163 [32m++[m[31m-[m
+ lib/creative/design-tokens.ts                      |    3 [32m+[m
+ lib/creative/layouts.ts                            |  152 [32m+[m[31m-[m
+ lib/creative/produce-still.ts                      |   20 [32m+[m[31m-[m
+ lib/creative/text-layout.ts                        |   49 [32m+[m[31m-[m
+ lib/creative/validate-layout.ts                    |   34 [32m+[m
+ lib/hooks/use-campaign-generation.ts               |  579 [32m++++++++[m
+ lib/hooks/use-run-now-pipeline.ts                  |   80 [32m+[m[31m-[m
+ lib/live-uat/constants.ts                          |   64 [32m+[m[31m-[m
+ lib/live-uat/isolation.test.ts                     |   22 [32m+[m
+ lib/live-uat/isolation.ts                          |   15 [32m+[m
+ lib/overstock/config.ts                            |  180 [32m+++[m
+ lib/overstock/duplicates.ts                        |  298 [32m++++[m
+ lib/overstock/migration-postgres.test.ts           |  642 [32m+++++++++[m
+ lib/overstock/overstock-closeout.test.ts           |  655 [32m+++++++++[m
+ lib/overstock/performance.ts                       |  490 [32m+++++++[m
+ lib/overstock/queue.ts                             | 1160 [32m+++++++++++++++[m
+ lib/overstock/readiness.ts                         |  319 [32m+++++[m
+ lib/overstock/score.ts                             |    2 [32m+[m
+ lib/overstock/validation.test.ts                   |  299 [32m++++[m
+ lib/overstock/validation.ts                        |  718 [32m++++++++++[m
+ lib/phase3-uat/artifacts.ts                        |   65 [32m+[m
+ lib/phase3-uat/controlled.ts                       |  101 [32m++[m
+ lib/phase3-uat/product-allowlist.test.ts           |   22 [32m+[m
+ lib/phase3-uat/product-allowlist.ts                |   51 [32m+[m
+ lib/phase3-uat/spend.ts                            |  164 [32m+++[m
+ lib/phase3-uat/workspace-access.test.ts            |   11 [32m+[m
+ lib/phase3-uat/workspace-access.ts                 |   57 [32m+[m
+ lib/production/cinematic-state-reliability.test.ts |  814 [32m+++++++++++[m
+ lib/production/progress.test.ts                    |  104 [32m+[m[31m-[m
+ lib/production/progress.ts                         | 1136 [32m++++++++++++++[m[31m-[m
+ lib/production/video-job-state.ts                  |   96 [32m++[m
+ lib/products/match-inventory.ts                    |   20 [32m+[m
+ lib/products/overstock-review.test.ts              |  228 [32m+++[m
+ lib/products/overstock-review.ts                   |  154 [32m++[m
+ lib/products/photo-admin.ts                        |    9 [32m+[m[31m-[m
+ lib/promotions/coordination.test.ts                |  129 [32m++[m
+ lib/promotions/coordination.ts                     |  308 [32m++++[m
+ lib/promotions/server.ts                           |   39 [32m+[m
+ lib/queries/overstock-analysis.ts                  |  235 [32m++[m[31m-[m
+ lib/queries/overstock.ts                           |  138 [32m+[m[31m-[m
+ lib/supabase/resilience.ts                         |  263 [32m++++[m
+ lib/supabase/types.ts                              |  114 [32m++[m
+ lib/validations/promotions.ts                      |   37 [32m+[m[31m-[m
+ lib/video/cinematic/assemble.ts                    |  758 [32m++++++++++[m
+ lib/video/cinematic/budget.ts                      |  347 [32m+++++[m
+ lib/video/cinematic/cinematic.test.ts              |  846 [32m+++++++++++[m
+ lib/video/cinematic/pipeline.ts                    |  947 [32m++++++++++++[m
+ lib/video/cinematic/providers.ts                   |  461 [32m++++++[m
+ lib/video/cinematic/runner.ts                      |  625 [32m++++++++[m
+ lib/video/cinematic/storyboard.ts                  |  504 [32m+++++++[m
+ lib/video/cinematic/types.ts                       |  308 [32m++++[m
+ lib/video/programmatic/assets.ts                   |  153 [32m++[m
+ lib/video/programmatic/concept-storyboard.test.ts  |   35 [32m+[m
+ lib/video/programmatic/concept-storyboard.ts       |  282 [32m++++[m
+ lib/video/programmatic/db-jobs.ts                  |  166 [32m+++[m
+ lib/video/programmatic/job.test.ts                 |   51 [32m+[m
+ lib/video/programmatic/job.ts                      |  258 [32m++++[m
+ lib/video/programmatic/media-validate.ts           |  128 [32m++[m
+ lib/video/programmatic/profiles.ts                 |   35 [32m+[m
+ lib/video/programmatic/render.ts                   |  112 [32m++[m
+ lib/video/programmatic/storage.ts                  |   71 [32m+[m
+ lib/video/programmatic/storyboard-v2.test.ts       |  110 [32m++[m
+ lib/video/programmatic/storyboard-v2.ts            |  574 [32m++++++++[m
+ lib/video/programmatic/storyboard.test.ts          |   33 [32m+[m
+ lib/video/programmatic/storyboard.ts               |   90 [32m++[m
+ lib/video/programmatic/types.ts                    |   54 [32m+[m
+ lib/video/programmatic/v2/compose-frame.ts         |  508 [32m+++++++[m
+ lib/video/programmatic/v2/contact-sheet.ts         |   67 [32m+[m
+ lib/video/programmatic/v2/job.ts                   |   12 [32m+[m
+ lib/video/programmatic/v2/motion.ts                |  114 [32m++[m
+ lib/video/programmatic/v2/render.ts                |  323 [32m+++++[m
+ lib/video/programmatic/v2/safe-zones.ts            |   50 [32m+[m
+ lib/video/programmatic/v2/types.ts                 |  167 [32m+++[m
+ lib/video/programmatic/v2/typography.ts            |  155 [32m++[m
+ lib/video/programmatic/v2/validate.test.ts         |  180 [32m+++[m
+ lib/video/programmatic/v2/validate.ts              |  172 [32m+++[m
+ lib/video/programmatic/v3/ffmpeg-compose.ts        |  333 [32m+++++[m
+ lib/video/programmatic/v3/prepare-layers.ts        |  525 [32m+++++++[m
+ lib/video/programmatic/v3/render.ts                |  288 [32m++++[m
+ lib/video/programmatic/v3/validate.ts              |  135 [32m++[m
+ next.config.mjs                                    |   10 [32m+[m[31m-[m
+ package-lock.json                                  |    8 [32m+[m
+ package.json                                       |    1 [32m+[m
+ public/favicon.png                                 |  Bin [31m0[m -> [32m440[m bytes
+ public/sw.js                                       |   11 [32m+[m
+ reports/PHASE3A_SECURITY_CLOSEOUT.md               |   47 [31m-[m
+ reports/PHASE3B_CONTENT_WORKSPACE.md               |   33 [31m-[m
+ reports/PHASE3C_PRODUCTION_RELIABILITY.md          |   30 [31m-[m
+ reports/PHASE3D_CAROUSEL_PRODUCTION.md             |   33 [31m-[m
+ reports/PHASE3E_VIDEO_PRODUCTION.md                |   61 [31m-[m
+ reports/PHASE3F_INTEGRATED_UAT.md                  |   48 [31m-[m
+ reports/PHASE3_CONSOLIDATED_COMPLETION_REPORT.md   |   53 [31m-[m
+ reports/PHASE3_LOCAL_ACCEPTANCE_PREP.md            |  313 [31m----[m
+ reports/phase3-acceptance-tests.log                |  Bin [31m11180[m -> [32m0[m bytes
+ reports/phase3-acceptance/carousel/manifest.json   |   42 [31m-[m
+ .../phase3-acceptance/carousel/slide-0-intro.jpg   |  Bin [31m40418[m -> [32m0[m bytes
+ .../phase3-acceptance/carousel/slide-1-body.jpg    |  Bin [31m43574[m -> [32m0[m bytes
+ .../phase3-acceptance/carousel/slide-2-body.jpg    |  Bin [31m40839[m -> [32m0[m bytes
+ .../carousel/slide-3-body-retried.jpg              |  Bin [31m42374[m -> [32m0[m bytes
+ reports/phase3-acceptance/carousel/slide-4-cta.jpg |  Bin [31m45682[m -> [32m0[m bytes
+ .../video/01-product-showcase-thumb.jpg            |  Bin [31m22961[m -> [32m0[m bytes
+ .../video/01-product-showcase.mp4                  |  Bin [31m861996[m -> [32m0[m bytes
+ .../video/02-lifestyle-reel-thumb.jpg              |  Bin [31m36720[m -> [32m0[m bytes
+ .../phase3-acceptance/video/02-lifestyle-reel.mp4  |  Bin [31m998122[m -> [32m0[m bytes
+ .../video/03-educational-ad-thumb.jpg              |  Bin [31m22458[m -> [32m0[m bytes
+ .../phase3-acceptance/video/03-educational-ad.mp4  |  Bin [31m765021[m -> [32m0[m bytes
+ reports/phase3-acceptance/video/README.md          |   44 [31m-[m
+ reports/phase3-acceptance/video/metrics.json       |  142 [31m--[m
+ reports/phase3-acceptance/workspace-dark.png       |  Bin [31m118592[m -> [32m0[m bytes
+ reports/phase3-acceptance/workspace-light.png      |  Bin [31m122350[m -> [32m0[m bytes
+ reports/phase3-acceptance/workspace-list-dark.png  |  Bin [31m122472[m -> [32m0[m bytes
+ reports/phase3-build.log                           |  Bin [31m21830[m -> [32m0[m bytes
+ reports/phase3-uat/carousel-slide-0.jpg            |  Bin [31m36326[m -> [32m0[m bytes
+ reports/phase3-uat/carousel-slide-1.jpg            |  Bin [31m35091[m -> [32m0[m bytes
+ reports/phase3-uat/carousel-slide-2.jpg            |  Bin [31m39554[m -> [32m0[m bytes
+ reports/phase3-uat/login-gate.png                  |  Bin [31m51601[m -> [32m0[m bytes
+ reports/phase3-uat/workspace-desktop.png           |  Bin [31m122350[m -> [32m0[m bytes
+ reports/phase3-uat/workspace-detail-drawer.png     |  Bin [31m105959[m -> [32m0[m bytes
+ reports/phase3-uat/workspace-mobile.png            |  Bin [31m74949[m -> [32m0[m bytes
+ scripts/cinematic-video-worker.ts                  |   94 [32m++[m
+ scripts/phase3-carousel-acceptance.ts              |    9 [32m+[m[31m-[m
+ scripts/phase3-carousel-samples.ts                 |    9 [32m+[m[31m-[m
+ scripts/phase3-ffmpeg-video-prototype.ts           |  580 [31m--------[m
+ scripts/phase3-video-v3-linux.sh                   |   37 [32m+[m
+ .../20261208150000_phase3_consolidated.sql         |  500 [32m++++++[m[31m-[m
+ ...0_overstock_promotions_integration_closeout.sql | 1245 [32m++++++++++++++++[m
+ 207 files changed, 34676 insertions(+), 3426 deletions(-)

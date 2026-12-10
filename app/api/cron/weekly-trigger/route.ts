@@ -5,6 +5,8 @@
 import {
   demoAutomationPausedMessage,
   isDemoMode,
+  isPreviewDeployment,
+  previewDeploymentBlockedMessage,
 } from "@/lib/api/demo-mode";
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { createWeeklyRun } from "@/lib/agents/run-processor";
@@ -24,6 +26,14 @@ function verifyCronAuth(request: Request): boolean {
 export async function GET(request: Request) {
   if (!verifyCronAuth(request)) {
     return apiError("Unauthorized", 401);
+  }
+
+  if (isPreviewDeployment()) {
+    return apiSuccess({
+      previewBlocked: true,
+      runsEnsured: 0,
+      message: previewDeploymentBlockedMessage(),
+    });
   }
 
   if (isDemoMode()) {

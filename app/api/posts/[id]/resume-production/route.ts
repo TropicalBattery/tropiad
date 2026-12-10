@@ -1,6 +1,11 @@
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { requirePostMutationAccess } from "@/lib/api/require-post-access";
-import { isDemoMode, demoAutomationPausedMessage } from "@/lib/api/demo-mode";
+import {
+  isDemoMode,
+  demoAutomationPausedMessage,
+  isPreviewDeployment,
+  previewDeploymentBlockedMessage,
+} from "@/lib/api/demo-mode";
 import {
   countEligibleProductionPosts,
   kickAdvanceRun,
@@ -51,6 +56,10 @@ export async function POST(_request: Request, { params }: RouteContext) {
       )
     ) {
       return apiError("This creative is not awaiting production.", 409);
+    }
+
+    if (isPreviewDeployment()) {
+      return apiError(previewDeploymentBlockedMessage(), 403);
     }
 
     if (isDemoMode()) {
@@ -180,6 +189,41 @@ export async function POST(_request: Request, { params }: RouteContext) {
     }
 
     const eligibleBefore = await countEligibleProductionPosts(post.run_id);
+
+    if (
+      post.content_type.trim().toLowerCase() === "video" &&
+      process.env.CINEMATIC_VIDEO_EXECUTION_MODE === "worker"
+    ) {
+      const {
+        enqueueOrResumeCinematicVideoJob,
+        triggerVideoWorkerBestEffort,
+      } = await import("@/lib/video/cinematic/enqueue");
+      const queued = await enqueueOrResumeCinematicVideoJob({
+        postId: post.id,
+        companyId: post.company_id,
+        runId: post.run_id,
+      });
+      await admin
+        .from("posts")
+        .update({
+          pipeline_stage: "producing",
+          media_provider: "cinematic-kie",
+          error_message: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", post.id);
+      triggerVideoWorkerBestEffort();
+      return apiSuccess({
+        post: authoritativePost,
+        advanced: true,
+        stalled,
+        eligibleBefore,
+        jobId: queued.jobId,
+        message:
+          "Resume queued for the dedicated video worker from the last persisted checkpoint. Existing storyboard, images, clips, and narration will be reused.",
+      });
+    }
+
     kickAdvanceRun(post.run_id);
 
     return apiSuccess({

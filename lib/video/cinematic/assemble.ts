@@ -640,6 +640,12 @@ export async function assembleCinematicCommercial(params: {
   } else {
     fs.copyFileSync(stitchedPath, captionedPath);
   }
+  // Free large intermediate stitched MP4 immediately to keep /tmp peak usage low
+  try {
+    fs.rmSync(stitchedPath, { force: true });
+  } catch {
+    // Non-fatal cleanup
+  }
 
   // 4. Master narration WAV with broadcast EQ
   const narrationPath = path.join(params.workDir, "narration-master.wav");
@@ -726,6 +732,14 @@ export async function assembleCinematicCommercial(params: {
       "-movflags", "+faststart",
       finalMp4Path,
     ]);
+  }
+
+  // Free large intermediate captioned MP4 & SFX WAV immediately to minimize /tmp pressure
+  try {
+    fs.rmSync(captionedPath, { force: true });
+    fs.rmSync(sfxPath, { force: true });
+  } catch {
+    // Non-fatal cleanup
   }
 
   // 6. Extract crisp thumbnail from Product Hero scene (or Scene 1 if no hero)

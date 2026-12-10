@@ -1,0 +1,18 @@
+Background Music Attribution
+============================
+
+Track:   "Inspired"
+Author:  Kevin MacLeod (https://incompetech.com)
+ISRC:    USUAN1600022
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+         https://creativecommons.org/licenses/by/4.0/
+
+Required Attribution Notice:
+  "Inspired" Kevin MacLeod (incompetech.com)
+  Licensed under Creative Commons: By Attribution 4.0 License
+  http://creativecommons.org/licenses/by/4.0/
+
+Packaging Note:
+  Bundled under assets/audio/Inspired.mp3 for the isolated cinematic video
+  execution route (/api/internal/video-worker). No modifications were made
+  to the source recording beyond commercial mixing/ducking during rendering.

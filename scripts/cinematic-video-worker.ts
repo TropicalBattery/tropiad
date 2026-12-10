@@ -19,6 +19,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  JobAlreadyLeasedError,
+  LeaseLostError,
+} from "@/lib/video/cinematic/pipeline";
 import { executeCinematicVideoForPost } from "@/lib/video/cinematic/runner";
 import { CINEMATIC_VIDEO_ENGINE } from "@/lib/video/cinematic/types";
 
@@ -61,6 +65,12 @@ async function pollAndExecuteOne(): Promise<boolean> {
       `[cinematic-worker] Completed job=${next.id} status=${result.status} kieCredits=${result.metrics.expenditure.actualKieCredits}`
     );
   } catch (err) {
+    if (err instanceof JobAlreadyLeasedError || err instanceof LeaseLostError) {
+      console.warn(
+        `[cinematic-worker] Skipped job=${next.id}: ${err.message}`
+      );
+      return false;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[cinematic-worker] Failed job=${next.id}:`, msg);
     await admin

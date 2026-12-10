@@ -1,7 +1,12 @@
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { requirePostMutationAccess } from "@/lib/api/require-post-access";
 import { kickAdvanceRun } from "@/lib/agents/run-advancement";
-import { isDemoMode, demoAutomationPausedMessage } from "@/lib/api/demo-mode";
+import {
+  isDemoMode,
+  demoAutomationPausedMessage,
+  isPreviewDeployment,
+  previewDeploymentBlockedMessage,
+} from "@/lib/api/demo-mode";
 
 /**
  * Hobby ceiling is 60s. Image poll max wait is 50s so we return a clean
@@ -88,7 +93,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         return apiError(updateError?.message ?? "Failed to approve concept.", 500);
       }
 
-      if (updatedPost.run_id && !isDemoMode()) {
+      if (updatedPost.run_id && !isDemoMode() && !isPreviewDeployment()) {
         // kickAdvanceRun persists via post eligibility + deferred retries when
         // the run lock is held (prevents stalled approved concepts).
         kickAdvanceRun(updatedPost.run_id);
@@ -96,12 +101,15 @@ export async function POST(request: Request, { params }: RouteContext) {
 
       return apiSuccess({
         post: updatedPost,
-        message: isDemoMode()
-          ? `Gate 1 approved. ${demoAutomationPausedMessage()}`
-          : controlledWorkspaceUat
-            ? "Idea approved. Production will continue in Content Workspace. Publishing stays blocked for this UAT campaign."
-            : "Gate 1 approved.",
+        message: isPreviewDeployment()
+          ? `Gate 1 approved. ${previewDeploymentBlockedMessage()}`
+          : isDemoMode()
+            ? `Gate 1 approved. ${demoAutomationPausedMessage()}`
+            : controlledWorkspaceUat
+              ? "Idea approved. Production will continue in Content Workspace. Publishing stays blocked for this UAT campaign."
+              : "Gate 1 approved.",
         demoMode: isDemoMode(),
+        previewBlocked: isPreviewDeployment(),
         controlledWorkspaceUat,
         validationWarning:
           validation.status === "warning" ? validation.summary : null,

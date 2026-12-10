@@ -1,21 +1,43 @@
+const GLOBAL_PLATFORM_EXCLUDES = [
+  "./node_modules/onnxruntime-node/bin/napi-v3/darwin/**/*",
+  "./node_modules/onnxruntime-node/bin/napi-v3/win32/**/*",
+  "./node_modules/onnxruntime-node/bin/napi-v3/linux/arm64/**/*",
+  "./node_modules/onnxruntime-web/**/*",
+  "./reports/**/*",
+];
+
+const HEAVY_VIDEO_EXCLUDES = [
+  "./node_modules/ffmpeg-static/**/*",
+  "./node_modules/kokoro-js/**/*",
+  "./node_modules/@huggingface/transformers/**/*",
+  "./node_modules/onnxruntime-node/**/*",
+  "./node_modules/onnxruntime-common/**/*",
+  "./node_modules/onnxruntime-web/**/*",
+  "./node_modules/phonemizer/**/*",
+  "./assets/audio/**/*",
+];
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  // Next.js 14.2.x: outputFileTracingIncludes / serverComponentsExternalPackages
-  // live under experimental (stabilized to top-level in Next.js 15).
+  ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
+  // Next.js 14.2.x: outputFileTracingIncludes, outputFileTracingExcludes, and
+  // serverComponentsExternalPackages live under experimental (stabilized in Next.js 15).
   experimental: {
-    // Keep sharp's native bindings out of the webpack/NFT bundle so linux-x64
-    // libvips loads from node_modules at runtime on Vercel.
-    // ffmpeg-static stays a local/devDependency and must NOT be traced into
-    // general API routes — programmatic video uses an isolated worker/route
-    // only after Linux packaging acceptance (CREATIVE_VIDEO_ENABLED=false).
+    // Keep native bindings & ML/audio binaries out of webpack bundles so
+    // Linux x64 binaries load cleanly from node_modules at runtime on Vercel.
     serverComponentsExternalPackages: [
       "sharp",
       "@img/sharp-linux-x64",
       "@img/sharp-libvips-linux-x64",
       "ffmpeg-static",
+      "kokoro-js",
+      "@huggingface/transformers",
+      "onnxruntime-node",
+      "phonemizer",
     ],
-    // NFT often traces @img/sharp-linux-x64 but not sibling libvips (.so).
-    // Include both under image-producing functions only — never ffmpeg here.
+    // Scope heavy video dependencies (FFmpeg, Kokoro ONNX, Transformers, music)
+    // strictly to the isolated /api/internal/video-worker execution route.
+    // Ordinary image/cron routes receive only Sharp Linux x64 bindings.
     outputFileTracingIncludes: {
       "/api/posts/[id]/approve": [
         "./node_modules/sharp/**/*",
@@ -32,6 +54,46 @@ const nextConfig = {
         "./node_modules/@img/sharp-linux-x64/**/*",
         "./node_modules/@img/sharp-libvips-linux-x64/**/*",
       ],
+      "/api/internal/video-worker": [
+        "./node_modules/sharp/**/*",
+        "./node_modules/@img/sharp-linux-x64/**/*",
+        "./node_modules/@img/sharp-libvips-linux-x64/**/*",
+        "./node_modules/ffmpeg-static/**/*",
+        "./node_modules/kokoro-js/**/*",
+        "./node_modules/phonemizer/**/*",
+        "./node_modules/@huggingface/transformers/**/*",
+        "./node_modules/onnxruntime-node/package.json",
+        "./node_modules/onnxruntime-node/dist/**/*",
+        "./node_modules/onnxruntime-node/bin/napi-v3/linux/x64/**/*",
+        "./node_modules/onnxruntime-common/**/*",
+        "./assets/audio/**/*",
+      ],
+    },
+    outputFileTracingExcludes: {
+      // Globally exclude non-Linux native ONNX binaries, browser-only ORT,
+      // and local ignored report directories from ALL serverless functions.
+      "*": GLOBAL_PLATFORM_EXCLUDES,
+      "/**": GLOBAL_PLATFORM_EXCLUDES,
+      // Keep heavy video dependencies strictly isolated from ordinary API & page routes
+      // (Next.js 14 picomatch uses contains:true, so route prefixes cleanly exclude
+      // every non-worker route without stripping /api/internal/video-worker).
+      "/api/admin": HEAVY_VIDEO_EXCLUDES,
+      "/api/auth": HEAVY_VIDEO_EXCLUDES,
+      "/api/cron": HEAVY_VIDEO_EXCLUDES,
+      "/api/cycles": HEAVY_VIDEO_EXCLUDES,
+      "/api/dashboard": HEAVY_VIDEO_EXCLUDES,
+      "/api/overstock": HEAVY_VIDEO_EXCLUDES,
+      "/api/posts": HEAVY_VIDEO_EXCLUDES,
+      "/api/promotions": HEAVY_VIDEO_EXCLUDES,
+      "/api/webhook": HEAVY_VIDEO_EXCLUDES,
+      "/dashboard": HEAVY_VIDEO_EXCLUDES,
+      "/admin": HEAVY_VIDEO_EXCLUDES,
+      "/login": HEAVY_VIDEO_EXCLUDES,
+      "/onboard": HEAVY_VIDEO_EXCLUDES,
+      "/phase3-preview": HEAVY_VIDEO_EXCLUDES,
+      "/(auth)": HEAVY_VIDEO_EXCLUDES,
+      "/(dashboard)": HEAVY_VIDEO_EXCLUDES,
+      "/_not-found": HEAVY_VIDEO_EXCLUDES,
     },
   },
 };

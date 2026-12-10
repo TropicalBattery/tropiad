@@ -1,4 +1,5 @@
 import fs from "fs";
+import os from "os";
 import path from "path";
 import sharp from "sharp";
 
@@ -352,9 +353,41 @@ export class KieSeedanceProFastProvider implements KieVideoProvider {
 }
 
 /**
+ * Resolve a writable cache directory for Hugging Face / Kokoro ONNX models.
+ * Vercel Serverless mounts /var/task read-only, so defaulting to os.tmpdir()
+ * ensures model weights cache safely in /tmp and reuse across warm invocations.
+ */
+export function resolveKokoroCacheDir(customDir?: string): string {
+  const cacheDir =
+    customDir?.trim() ||
+    process.env.KOKORO_CACHE_DIR?.trim() ||
+    process.env.HF_HOME?.trim() ||
+    path.join(os.tmpdir(), "tropiad-hf-cache");
+  fs.mkdirSync(cacheDir, { recursive: true });
+  return cacheDir;
+}
+
+export function configureKokoroTransformersEnv(
+  hfMod: {
+    env?: {
+      cacheDir?: string;
+      useFSCache?: boolean;
+    };
+  },
+  customDir?: string
+): string {
+  const cacheDir = resolveKokoroCacheDir(customDir);
+  if (hfMod.env) {
+    hfMod.env.cacheDir = cacheDir;
+    hfMod.env.useFSCache = true;
+  }
+  return cacheDir;
+}
+
+/**
  * Local CPU Kokoro TTS provider (Apache-2.0, zero paid voice API).
- * Loads kokoro-js dynamically from worker runtime (or reports/kie-video-poc/tts-env
- * in local dev) so Vercel web bundles stay lightweight.
+ * Loads kokoro-js from production dependencies and caches ONNX weights in
+ * Vercel's writable /tmp filesystem (configured via @huggingface/transformers env.cacheDir).
  */
 export class KokoroLocalVoiceProvider implements VoiceoverProvider {
   readonly engine = "kokoro" as const;
@@ -368,6 +401,12 @@ export class KokoroLocalVoiceProvider implements VoiceoverProvider {
   private async loadModel() {
     if (!this.ttsPromise) {
       this.ttsPromise = (async () => {
+        const hfPkg = "@huggingface/transformers";
+        const hfMod = (await import(/* webpackIgnore: true */ hfPkg)) as {
+          env?: { cacheDir?: string; useFSCache?: boolean };
+        };
+        configureKokoroTransformersEnv(hfMod);
+
         let mod: {
           KokoroTTS?: {
             from_pretrained: (
@@ -382,22 +421,13 @@ export class KokoroLocalVoiceProvider implements VoiceoverProvider {
           };
         };
         try {
-          // Prefer worker-installed package when present
           const pkgName = "kokoro-js";
           mod = await import(/* webpackIgnore: true */ pkgName);
-        } catch {
-          const localWorkerPkg = path.resolve(
-            process.cwd(),
-            "reports/kie-video-poc/tts-env/node_modules/kokoro-js/dist/kokoro.js"
-          );
-          if (!fs.existsSync(localWorkerPkg)) {
-            throw new Error(
-              "Kokoro local TTS runtime (kokoro-js) is not installed on this host. Cinematic video rendering must run on the dedicated Node/FFmpeg/Kokoro worker, not Vercel Serverless."
-            );
-          }
-          const { pathToFileURL } = await import("url");
-          mod = await import(
-            /* webpackIgnore: true */ pathToFileURL(localWorkerPkg).href
+        } catch (importErr) {
+          throw new Error(
+            `Kokoro local TTS runtime (kokoro-js) failed to load on this host: ${
+              importErr instanceof Error ? importErr.message : String(importErr)
+            }`
           );
         }
         if (!mod.KokoroTTS) {
@@ -441,7 +471,6 @@ export function resolveLicensedMusicTrack(): LicensedMusicTrack | null {
   const candidates = [
     process.env.CINEMATIC_MUSIC_PATH?.trim(),
     path.resolve(process.cwd(), "assets/audio/Inspired.mp3"),
-    path.resolve(process.cwd(), "reports/kie-video-poc/audio/Inspired.mp3"),
   ].filter((p): p is string => Boolean(p));
 
   const found = candidates.find((p) => fs.existsSync(p));
