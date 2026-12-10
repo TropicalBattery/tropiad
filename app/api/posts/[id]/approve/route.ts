@@ -9,11 +9,9 @@ import {
 } from "@/lib/api/demo-mode";
 
 /**
- * Hobby ceiling is 60s. Image poll max wait is 50s so we return a clean
- * timeout instead of being killed. On Pro, raise maxDuration to 300 and
- * IMAGE_POLL_MAX_WAIT_MS accordingly.
+ * Vercel Pro ceiling for Gate 1/Gate 2 approval & post-approval production kickoff.
  */
-export const maxDuration = 60;
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 type RouteContext = {

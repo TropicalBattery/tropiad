@@ -171,6 +171,65 @@ describe("buildCampaignProgressView", () => {
     });
     expect(view.health).toBe("complete");
   });
+
+  it("suppresses needsProcessing while trend_research holds a fresh lock so browser polls stay read-only", () => {
+    const now = new Date("2026-12-10T23:20:00.000Z").getTime();
+    const view = buildCampaignProgressView({
+      run: {
+        id: "2ccd6732-c931-4582-bdd0-49663a7c0b07",
+        week_start: "2026-12-07",
+        status: "pending",
+        created_at: "2026-12-10T23:19:24.000Z",
+        updated_at: "2026-12-10T23:19:25.000Z",
+        locked_at: "2026-12-10T23:19:25.000Z",
+        locked_by: "iad1-worker",
+      },
+      steps: [
+        step({
+          step_name: "trend_research",
+          status: "running",
+          started_at: "2026-12-10T23:19:25.000Z",
+        }),
+      ],
+      ideaCount: 0,
+      nowMs: now,
+    });
+
+    expect(view.terminal).toBe(false);
+    expect(view.needsProcessing).toBe(false);
+    expect(view.canAuthorizeResearchRetry).toBe(false);
+    expect(view.stages[0].status).toBe("active");
+  });
+
+  it("offers canAuthorizeResearchRetry when trend_research fails and disables ideation retry", () => {
+    const view = buildCampaignProgressView({
+      run: {
+        id: "2ccd6732-c931-4582-bdd0-49663a7c0b07",
+        week_start: "2026-12-07",
+        status: "failed",
+        created_at: "2026-12-10T23:19:24.000Z",
+        updated_at: "2026-12-10T23:28:43.000Z",
+        locked_at: null,
+        locked_by: null,
+      },
+      steps: [
+        step({
+          step_name: "trend_research",
+          status: "failed",
+          started_at: "2026-12-10T23:19:25.000Z",
+          completed_at: "2026-12-10T23:28:43.000Z",
+          error_message:
+            "Interrupted during trend_research: Vercel 60s runtime timeout (HTTP 504)",
+        }),
+      ],
+      ideaCount: 0,
+    });
+
+    expect(view.terminal).toBe(true);
+    expect(view.needsProcessing).toBe(false);
+    expect(view.canAuthorizeResearchRetry).toBe(true);
+    expect(view.canAuthorizeIdeationRetry).toBe(false);
+  });
 });
 
 describe("userFacingCampaignError", () => {

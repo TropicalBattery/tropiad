@@ -75,6 +75,7 @@ function writeStoredRunId(runId: string | null) {
 export function useCampaignGeneration(
   companySlug: string,
   options: {
+    onCampaignStarted?: (progress: CampaignProgressView) => void | Promise<void>;
     onIdeasReady?: () => void | Promise<void>;
     enabled?: boolean;
   } = {}
@@ -82,6 +83,9 @@ export function useCampaignGeneration(
   const [starting, setStarting] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [clientResuming, setClientResuming] = useState(false);
+  const [resumingStage, setResumingStage] = useState<
+    "research" | "ideation" | null
+  >(null);
   const [progress, setProgress] = useState<CampaignProgressView | null>(null);
   const [connectionDegraded, setConnectionDegraded] = useState(false);
   const [connectionMessage, setConnectionMessage] = useState<string | null>(
@@ -91,9 +95,14 @@ export function useCampaignGeneration(
   const inFlightStart = useRef(false);
   const inFlightProcess = useRef(false);
   const consecutiveFailuresRef = useRef(0);
+  const onCampaignStartedRef = useRef(options.onCampaignStarted);
   const onIdeasReadyRef = useRef(options.onIdeasReady);
   const completedToastFor = useRef<string | null>(null);
   const progressRef = useRef<CampaignProgressView | null>(null);
+
+  useEffect(() => {
+    onCampaignStartedRef.current = options.onCampaignStarted;
+  }, [options.onCampaignStarted]);
 
   useEffect(() => {
     onIdeasReadyRef.current = options.onIdeasReady;
@@ -110,6 +119,7 @@ export function useCampaignGeneration(
     ) => {
       if (applyOptions.clearResuming) {
         setClientResuming(false);
+        setResumingStage(null);
       }
       setProgress(next);
       progressRef.current = next;
@@ -119,22 +129,22 @@ export function useCampaignGeneration(
       }
       writeStoredRunId(next.runId);
 
-      // Backend confirmed a running ideation attempt after a client resume.
+      // Backend confirmed a running generation attempt after a client resume.
       if (
-        next.stages.some((s) => s.key === "ideation" && s.status === "active") &&
         next.status === "pending" &&
-        !next.orphanedStage
+        !next.orphanedStage &&
+        next.attemptHistory.some(
+          (h) =>
+            (h.stage === "ideation" || h.stage === "trend_research") &&
+            h.status === "running"
+        )
       ) {
-        if (
-          next.attemptHistory.some(
-            (h) => h.stage === "ideation" && h.status === "running"
-          )
-        ) {
-          setClientResuming(false);
-        }
+        setClientResuming(false);
+        setResumingStage(null);
       }
       if (next.terminal && next.health !== "failed" && next.health !== "stalled") {
         setClientResuming(false);
+        setResumingStage(null);
       }
 
       if (applyOptions.announceTerminal === false) {
@@ -237,7 +247,10 @@ export function useCampaignGeneration(
   const processOnce = useCallback(
     async (
       runId: string,
-      processOptions: { authorizeIdeationRetry?: boolean } = {}
+      processOptions: {
+        authorizeIdeationRetry?: boolean;
+        authorizeResearchRetry?: boolean;
+      } = {}
     ) => {
       if (inFlightProcess.current) return null;
       inFlightProcess.current = true;
@@ -254,6 +267,8 @@ export function useCampaignGeneration(
                 runId,
                 authorizeIdeationRetry:
                   processOptions.authorizeIdeationRetry === true,
+                authorizeResearchRetry:
+                  processOptions.authorizeResearchRetry === true,
               }),
             }
           );
@@ -307,6 +322,7 @@ export function useCampaignGeneration(
     if (inFlightProcess.current || clientResuming) return;
 
     setClientResuming(true);
+    setResumingStage("ideation");
     setAuthFailure(false);
     completedToastFor.current = null;
     toast.message(
@@ -314,10 +330,11 @@ export function useCampaignGeneration(
     );
 
     try {
-      // Fire process without blocking status polls — polls continue via adaptive timer.
+      // Fire process without blocking status polls — polls continue via read-only GET.
       void processOnce(current.runId, { authorizeIdeationRetry: true }).catch(
         (error) => {
           setClientResuming(false);
+          setResumingStage(null);
           toast.error(
             error instanceof Error ? error.message : "Ideation retry failed."
           );
@@ -325,8 +342,39 @@ export function useCampaignGeneration(
       );
     } catch (error) {
       setClientResuming(false);
+      setResumingStage(null);
       toast.error(
         error instanceof Error ? error.message : "Ideation retry failed."
+      );
+    }
+  }, [clientResuming, processOnce]);
+
+  const authorizeResearchRetry = useCallback(async () => {
+    const current = progressRef.current;
+    if (!current?.runId) return;
+    if (inFlightProcess.current || clientResuming) return;
+
+    setClientResuming(true);
+    setResumingStage("research");
+    setAuthFailure(false);
+    completedToastFor.current = null;
+    toast.message("Retry requested. Resuming trend research on this campaign…");
+
+    try {
+      void processOnce(current.runId, { authorizeResearchRetry: true }).catch(
+        (error) => {
+          setClientResuming(false);
+          setResumingStage(null);
+          toast.error(
+            error instanceof Error ? error.message : "Research retry failed."
+          );
+        }
+      );
+    } catch (error) {
+      setClientResuming(false);
+      setResumingStage(null);
+      toast.error(
+        error instanceof Error ? error.message : "Research retry failed."
       );
     }
   }, [clientResuming, processOnce]);
@@ -360,6 +408,9 @@ export function useCampaignGeneration(
 
       const next = payload.data.progress;
       await applyProgress(next);
+      if (onCampaignStartedRef.current) {
+        await onCampaignStartedRef.current(next);
+      }
 
       if (payload.data.alreadyTerminal) {
         toast.message(payload.data.message ?? next.userMessage);
@@ -368,10 +419,10 @@ export function useCampaignGeneration(
 
       toast.message("Campaign started. Progress updates below.");
 
-      if (payload.data.canProcess) {
-        // Do not await — status polling continues independently.
+      if (payload.data.canProcess && !next.lockedAt) {
+        // Do not await — status polling continues independently via read-only GET.
         void processOnce(next.runId).catch(() => {
-          // Transient poll/network errors are retried on the next polling tick.
+          // Transient poll/network errors are surfaced on the next GET poll.
         });
       }
     } catch (error) {
@@ -403,6 +454,9 @@ export function useCampaignGeneration(
         const next = await fetchProgress(stored);
         if (!cancelled && next) {
           await applyProgress(next, { announceTerminal: false });
+          if (onCampaignStartedRef.current) {
+            await onCampaignStartedRef.current(next);
+          }
         }
       } catch {
         // Non-fatal on mount.
@@ -432,7 +486,6 @@ export function useCampaignGeneration(
 
     let cancelled = false;
     let pollTimer: number | null = null;
-    let processTickCount = 0;
 
     const scheduleNext = (delayMs: number) => {
       if (cancelled) return;
@@ -475,12 +528,14 @@ export function useCampaignGeneration(
           return;
         }
 
-        processTickCount += 1;
+        // Only dispatch POST /process when no backend worker holds an active lock
+        // and the next bounded stage is genuinely ready to start. While a stage
+        // is actively running, rely strictly on read-only GET polling above.
         if (
-          processTickCount % 2 === 1 &&
           current &&
           !current.terminal &&
           current.needsProcessing &&
+          !current.lockedAt &&
           !inFlightProcess.current &&
           !clientResuming
         ) {
@@ -539,11 +594,30 @@ export function useCampaignGeneration(
       ? {
           ...progress,
           userMessage:
-            "Retry accepted. Waiting for the server to confirm ideation…",
+            resumingStage === "research"
+              ? "Retry accepted. Waiting for the server to confirm trend research…"
+              : "Retry accepted. Waiting for the server to confirm ideation…",
           message:
-            "Retry accepted. Waiting for the server to confirm ideation…",
+            resumingStage === "research"
+              ? "Retry accepted. Waiting for the server to confirm trend research…"
+              : "Retry accepted. Waiting for the server to confirm ideation…",
           health: "awaiting_provider" as const,
           stages: progress.stages.map((stage) => {
+            if (resumingStage === "research") {
+              if (stage.key === "research") {
+                return {
+                  ...stage,
+                  status: "active" as const,
+                  description: "Resuming trend research",
+                  errorMessage: null,
+                };
+              }
+              return {
+                ...stage,
+                status: "pending" as const,
+                errorMessage: null,
+              };
+            }
             if (stage.key === "research") {
               return { ...stage, status: "completed" as const };
             }
@@ -570,6 +644,7 @@ export function useCampaignGeneration(
     startCampaign,
     dismissProgress,
     authorizeIdeationRetry,
+    authorizeResearchRetry,
     retryBusy: processing || clientResuming,
     clientResuming,
     connectionDegraded,

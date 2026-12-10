@@ -6,7 +6,7 @@ import { retryProductPhotoProcessing } from "@/lib/products/photo-admin";
 import { createAdminClient } from "@/lib/supabase/server";
 import type { ProductPhoto } from "@/lib/supabase/types";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 type RouteContext = {

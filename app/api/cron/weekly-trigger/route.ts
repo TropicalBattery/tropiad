@@ -12,8 +12,8 @@ import { apiError, apiSuccess } from "@/lib/api/response";
 import { createWeeklyRun } from "@/lib/agents/run-processor";
 import { getSingleCompanyId } from "@/lib/config/single-company";
 
-/** Hobby ceiling is 60s; raise to 300 on Pro if needed. */
-export const maxDuration = 60;
+/** Vercel Pro ceiling for weekly run initialization. */
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
 

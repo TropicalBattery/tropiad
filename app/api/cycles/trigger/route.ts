@@ -7,8 +7,8 @@ import {
 } from "@/lib/agents/run-processor";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-/** Hobby ceiling is 60s (legacy Hobby default is ~10s without this). */
-export const maxDuration = 60;
+/** Vercel Pro ceiling for manual weekly cycle trigger & initial stage advancement. */
+export const maxDuration = 300;
 
 export async function POST(request: Request) {
   try {

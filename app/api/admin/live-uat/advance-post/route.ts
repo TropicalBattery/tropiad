@@ -5,7 +5,7 @@ import { produceVisual } from "@/lib/agents/visual";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getSingleCompanyId } from "@/lib/config/single-company";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 function toPlatform(value: string | null | undefined): Platform {

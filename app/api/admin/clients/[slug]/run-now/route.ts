@@ -5,8 +5,8 @@ import { createWeeklyRun } from "@/lib/agents/run-processor";
 import { getSingleCompanyId } from "@/lib/config/single-company";
 import { isTransientNetworkError } from "@/lib/supabase/resilience";
 
-/** Accept campaign jobs promptly — heavy stages run via /campaign/process. */
-export const maxDuration = 30;
+/** Accept campaign jobs promptly — heavy stages run via /campaign/process (300s). */
+export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
 export async function POST() {

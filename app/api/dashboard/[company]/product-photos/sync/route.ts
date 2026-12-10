@@ -8,7 +8,7 @@ import {
   runStorageSyncBatch,
 } from "@/lib/products/storage-sync";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 type RouteContext = {

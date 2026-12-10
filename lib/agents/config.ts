@@ -53,7 +53,13 @@ export function isSupportedSearchCountry(country: string): boolean {
   return SUPPORTED_SEARCH_COUNTRIES.includes(normalized);
 }
 
-const DEFAULT_CLAUDE_TIMEOUT_MS = 120_000;
+/**
+ * Keep Claude request timeout well below the 300s Vercel route maxDuration so
+ * timeouts always unwind cleanly in Node (persisting failure state, releasing
+ * locks, and recording uncertain spend before Vercel kills the invocation).
+ */
+const DEFAULT_CLAUDE_TIMEOUT_MS = 180_000;
+const MAX_CLAUDE_TIMEOUT_MS = 240_000;
 
 export function getAnthropicClient(): Anthropic {
   const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -64,7 +70,7 @@ export function getAnthropicClient(): Anthropic {
   const parsedTimeout = Number(process.env.CLAUDE_TIMEOUT_MS);
   const timeout =
     Number.isFinite(parsedTimeout) && parsedTimeout >= 10_000
-      ? parsedTimeout
+      ? Math.min(parsedTimeout, MAX_CLAUDE_TIMEOUT_MS)
       : DEFAULT_CLAUDE_TIMEOUT_MS;
 
   // Disable silent SDK-internal retries so uncertain timeouts/5xx outcomes

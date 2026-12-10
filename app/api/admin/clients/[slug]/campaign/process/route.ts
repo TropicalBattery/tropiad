@@ -16,14 +16,20 @@ import {
 import { assertLiveUatBudget } from "@/lib/live-uat/budget";
 import { isPhase3ControlledUatEnabled } from "@/lib/phase3-uat/controlled";
 
-/** One bounded campaign stage per request (trend OR ideation OR one production post). */
-export const maxDuration = 60;
+/**
+ * One bounded campaign stage per request (trend OR ideation OR one production post).
+ * 300s Vercel Pro ceiling gives >=60-120s cleanup headroom beyond Claude's 180s
+ * request timeout so failures persist, locks release, and spend reconciles cleanly.
+ */
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 type Body = {
   runId?: string;
   /** Explicit operator approval to resume failed/stalled ideation using claude_retry budget. */
   authorizeIdeationRetry?: boolean;
+  /** Explicit operator approval to retry an interrupted/failed trend research stage on the same run. */
+  authorizeResearchRetry?: boolean;
 };
 
 export async function POST(request: Request) {
@@ -78,32 +84,39 @@ export async function POST(request: Request) {
 
     const before = await loadCampaignProgress(run.id);
 
-    // Prevent concurrent duplicate retry clicks while a live worker holds a fresh lock.
+    // Prevent concurrent duplicate requests or retries while a live worker holds a fresh lock.
     const hasFreshLock =
       Boolean(run.locked_at) &&
       Date.now() - Date.parse(run.locked_at!) < RUN_LOCK_STALE_MS;
 
-    if (
-      body.authorizeIdeationRetry &&
-      run.status === "pending" &&
-      hasFreshLock &&
-      !before?.orphanedStage
-    ) {
-      return apiError(
-        "Campaign ideation is already actively processing.",
-        409
-      );
+    if (run.status === "pending" && hasFreshLock && !before?.orphanedStage) {
+      if (body.authorizeIdeationRetry || body.authorizeResearchRetry) {
+        return apiError(
+          "Campaign stage is already actively processing.",
+          409
+        );
+      }
+      return apiSuccess({
+        advanced: false,
+        lockHeld: true,
+        progress: before,
+        message: before?.message ?? "Campaign processing is already active.",
+      });
     }
 
     // Handle an orphaned running generation step on a still-pending run:
     // NEVER automatically issue a duplicate Claude call.
     if (run.status === "pending" && before?.orphanedStage) {
       const orphanedStep = await getStepStatus(run.id, before.orphanedStage);
+      const retryAuthorizedForStage =
+        (before.orphanedStage === "ideation" &&
+          Boolean(body.authorizeIdeationRetry) &&
+          before.canAuthorizeIdeationRetry) ||
+        (before.orphanedStage === "trend_research" &&
+          Boolean(body.authorizeResearchRetry) &&
+          before.canAuthorizeResearchRetry);
 
-      if (
-        !body.authorizeIdeationRetry ||
-        before.orphanedStage !== "ideation"
-      ) {
+      if (!retryAuthorizedForStage) {
         if (orphanedStep && orphanedStep.status === "running") {
           await reconcileOrphanedRunStep({
             runId: run.id,
@@ -122,14 +135,10 @@ export async function POST(request: Request) {
         });
       }
 
-      if (!before.canAuthorizeIdeationRetry) {
-        return apiError(
-          "This stalled campaign cannot safely resume ideation (trend research incomplete or stage mismatch).",
-          409
-        );
-      }
-
-      if (isPhase3ControlledUatEnabled()) {
+      if (
+        before.orphanedStage === "ideation" &&
+        isPhase3ControlledUatEnabled()
+      ) {
         // Preflight only — does not consume. generateConcepts consumes on the paid call.
         assertLiveUatBudget(
           "claude_retry",
@@ -172,28 +181,38 @@ export async function POST(request: Request) {
         );
       }
       if (!reopened) {
-        return apiError("Ideation retry is already in progress.", 409);
+        return apiError("Campaign retry is already in progress.", 409);
       }
     } else if (run.status === "failed") {
-      if (!body.authorizeIdeationRetry) {
+      const wantsIdeationRetry = Boolean(body.authorizeIdeationRetry);
+      const wantsResearchRetry = Boolean(body.authorizeResearchRetry);
+
+      if (!wantsIdeationRetry && !wantsResearchRetry) {
         return apiSuccess({
           advanced: false,
           progress: before,
           message:
             before?.message ??
-            "Campaign failed. Authorize an ideation retry to continue without repeating trend research.",
+            "Campaign failed. Authorize a retry to continue safely on this run.",
           requiresAuthorization: true,
         });
       }
 
-      if (!before?.canAuthorizeIdeationRetry) {
+      if (wantsIdeationRetry && !before?.canAuthorizeIdeationRetry) {
         return apiError(
           "This failed campaign cannot safely resume ideation (trend research incomplete or stage mismatch).",
           409
         );
       }
 
-      if (isPhase3ControlledUatEnabled()) {
+      if (wantsResearchRetry && !before?.canAuthorizeResearchRetry) {
+        return apiError(
+          "This failed campaign cannot retry trend research (research already completed or stage mismatch).",
+          409
+        );
+      }
+
+      if (wantsIdeationRetry && isPhase3ControlledUatEnabled()) {
         // Preflight only — does not consume. generateConcepts consumes on the paid call.
         assertLiveUatBudget(
           "claude_retry",
@@ -228,7 +247,7 @@ export async function POST(request: Request) {
         );
       }
       if (!reopened) {
-        return apiError("Ideation retry is already in progress.", 409);
+        return apiError("Campaign retry is already in progress.", 409);
       }
     } else if (before && !before.needsProcessing && before.terminal) {
       return apiSuccess({

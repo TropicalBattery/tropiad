@@ -14,10 +14,11 @@ import {
 import { createAdminClient } from "@/lib/supabase/admin";
 
 /**
- * Hobby ceiling is 60s. Image poll max wait is 50s so production can return
- * a clean timeout. On Pro, raise maxDuration to 300 and IMAGE_POLL_MAX_WAIT_MS.
+ * Vercel Pro execution ceiling for cron run advancement (caption, image,
+ * carousel, and staged AI progression). Provider timeouts stay <=180-240s so
+ * failures persist and locks release before Vercel terminates the invocation.
  */
-export const maxDuration = 60;
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
 

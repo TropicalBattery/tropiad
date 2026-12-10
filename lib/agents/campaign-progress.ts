@@ -1,6 +1,7 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   detectOrphanedRunningStep,
+  RUN_LOCK_STALE_MS,
   type OrphanReason,
 } from "@/lib/agents/run-steps";
 import { withSupabaseTransientRetry } from "@/lib/supabase/resilience";
@@ -86,6 +87,11 @@ export type CampaignProgressView = {
    * ideation retry (claude_retry budget) without repeating trend research.
    */
   canAuthorizeIdeationRetry: boolean;
+  /**
+   * Failed or stalled during trend research before research completed — UI may
+   * offer an explicit operator-authorized research retry on the same run.
+   */
+  canAuthorizeResearchRetry: boolean;
   /** Set when a running generation step lost worker ownership / timed out. */
   orphanedStage: "trend_research" | "ideation" | null;
   orphanReason: OrphanReason | null;
@@ -343,17 +349,34 @@ export function buildCampaignProgressView(params: {
   // Stop automatic polling when generation finished, failed, or stalled with an
   // orphaned step (never auto-invoke duplicate Claude requests).
   const terminal = runFailed || ideasDone || hasOrphanedGenerationStep;
+  const lockedAtMs = params.run.locked_at
+    ? Date.parse(params.run.locked_at)
+    : Number.NaN;
+  const hasFreshLock =
+    Boolean(params.run.locked_at) &&
+    !Number.isNaN(lockedAtMs) &&
+    nowMs - lockedAtMs < RUN_LOCK_STALE_MS;
+
+  // Only signal needsProcessing when no backend worker holds a fresh lock and no
+  // generation step is already actively running (prevents repeated POST /process).
   const needsProcessing =
     !terminal &&
     !params.clientResuming &&
     params.run.status === "pending" &&
-    (researchStatus !== "completed" ||
-      (ideationStep?.status !== "succeeded" && ideationStep?.status !== "running"));
+    !hasFreshLock &&
+    trendStep?.status !== "running" &&
+    ideationStep?.status !== "running" &&
+    (researchStatus !== "completed" || ideationStep?.status !== "succeeded");
 
   const canAuthorizeIdeationRetry =
     researchStatus === "completed" &&
     ((runFailed && Boolean(ideationStep && ideationStep.status === "failed")) ||
       ideationOrphan.orphaned);
+
+  const canAuthorizeResearchRetry =
+    researchStatus !== "completed" &&
+    ((runFailed && (!trendStep || trendStep.status === "failed")) ||
+      trendOrphan.orphaned);
 
   const technicalDetail =
     (ideationFailed ? ideationStep?.error_message : null) ||
@@ -574,6 +597,7 @@ export function buildCampaignProgressView(params: {
     needsProcessing,
     terminal,
     canAuthorizeIdeationRetry,
+    canAuthorizeResearchRetry,
     orphanedStage,
     orphanReason,
     phase,

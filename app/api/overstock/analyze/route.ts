@@ -5,7 +5,7 @@ import { getSingleCompanyId } from "@/lib/config/single-company";
 import { runOverstockAnalysis } from "@/lib/queries/overstock-analysis";
 
 /** Hobby ceiling is 60s; raise to 300 on Pro if score + AI review batch times out. */
-export const maxDuration = 60;
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 export async function POST() {

@@ -12,7 +12,7 @@ import { apiError, apiSuccess } from "@/lib/api/response";
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
 /** Hobby ceiling is 60s (legacy Hobby default is ~10s without this). */
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const brandHelperRequestSchema = z.object({
   companyId: z.string().uuid().optional(),

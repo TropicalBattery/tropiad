@@ -28,6 +28,7 @@ type CampaignProgressPanelProps = {
   scopedSummary?: ScopedCampaignSummary;
   onDismiss: () => void;
   onAuthorizeIdeationRetry?: () => Promise<void> | void;
+  onAuthorizeResearchRetry?: () => Promise<void> | void;
   onReviewIdeas?: (runId: string) => void;
   retryBusy?: boolean;
   clientResuming?: boolean;
@@ -115,6 +116,7 @@ export function CampaignProgressPanel({
   scopedSummary,
   onDismiss,
   onAuthorizeIdeationRetry,
+  onAuthorizeResearchRetry,
   onReviewIdeas,
   retryBusy = false,
   clientResuming = false,
@@ -195,10 +197,15 @@ export function CampaignProgressPanel({
     progress.phase === "complete" &&
     progress.terminal &&
     !clientResuming;
-  const canRetry =
-    progress.canAuthorizeIdeationRetry &&
-    onAuthorizeIdeationRetry &&
+  const canRetryIdeation =
+    Boolean(progress.canAuthorizeIdeationRetry) &&
+    Boolean(onAuthorizeIdeationRetry) &&
     !clientResuming;
+  const canRetryResearch =
+    Boolean(progress.canAuthorizeResearchRetry) &&
+    Boolean(onAuthorizeResearchRetry) &&
+    !clientResuming;
+  const canRetry = canRetryIdeation || canRetryResearch;
 
   const totalConcepts =
     scopedSummary && scopedSummary.totalCount > 0
@@ -495,12 +502,18 @@ export function CampaignProgressPanel({
                   disabled={retryBusy || clientResuming}
                   onClick={() => {
                     setConfirmRetry(false);
-                    void onAuthorizeIdeationRetry?.();
+                    if (canRetryResearch) {
+                      void onAuthorizeResearchRetry?.();
+                    } else {
+                      void onAuthorizeIdeationRetry?.();
+                    }
                   }}
                 >
                   {retryBusy || clientResuming
                     ? "Resuming…"
-                    : "Confirm ideation retry"}
+                    : canRetryResearch
+                      ? "Confirm research retry"
+                      : "Confirm ideation retry"}
                 </Button>
                 <Button
                   type="button"
@@ -520,9 +533,13 @@ export function CampaignProgressPanel({
                 disabled={retryBusy || clientResuming}
                 onClick={() => setConfirmRetry(true)}
               >
-                {progress.health === "stalled"
-                  ? "Resume ideation"
-                  : "Retry failed stage"}
+                {canRetryResearch
+                  ? progress.health === "stalled"
+                    ? "Resume research"
+                    : "Retry research"
+                  : progress.health === "stalled"
+                    ? "Resume ideation"
+                    : "Retry failed stage"}
               </Button>
             )
           ) : null}
@@ -548,8 +565,9 @@ export function CampaignProgressPanel({
 
       {confirmRetry ? (
         <p className="mt-2 text-xs text-muted-foreground">
-          Authorizes one ideation retry under the remaining campaign budget.
-          Research stays completed. Prior spend and attempt history are kept.
+          {canRetryResearch
+            ? "Authorizes one trend research retry on this existing campaign without creating a new campaign. Prior attempt history and expenditure records are kept."
+            : "Authorizes one ideation retry under the remaining campaign budget. Research stays completed. Prior spend and attempt history are kept."}
         </p>
       ) : null}
 

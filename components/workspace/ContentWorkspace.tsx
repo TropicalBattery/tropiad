@@ -269,11 +269,39 @@ export function ContentWorkspace({
     startCampaign,
     dismissProgress,
     authorizeIdeationRetry,
+    authorizeResearchRetry,
     retryBusy,
     clientResuming,
     connectionDegraded,
     connectionMessage,
   } = useCampaignGeneration(companySlug, {
+    onCampaignStarted: async (next) => {
+      setContentRuns((current) => {
+        const existingIndex = current.findIndex((r) => r.id === next.runId);
+        if (existingIndex >= 0) {
+          const updated = [...current];
+          updated[existingIndex] = {
+            ...updated[existingIndex],
+            status: next.status,
+          };
+          return updated;
+        }
+        return [
+          {
+            id: next.runId,
+            week_start: next.weekStart,
+            status: next.status,
+          },
+          ...current,
+        ];
+      });
+      setFilters((current) => ({
+        ...current,
+        week: next.weekStart,
+        includeArchived: false,
+      }));
+      await refresh();
+    },
     onIdeasReady: async () => {
       await refresh();
       if (defaultPreferredWeek) {
@@ -286,6 +314,11 @@ export function ContentWorkspace({
     },
     enabled: !previewMode && !demoMode,
   });
+
+  const isCampaignActive =
+    creatingCampaign ||
+    clientResuming ||
+    Boolean(campaignProgress && !campaignProgress.terminal);
 
   const scopedCampaignSummary = useMemo<ScopedCampaignSummary | undefined>(() => {
     if (!campaignProgress) return undefined;
@@ -536,7 +569,7 @@ export function ContentWorkspace({
           <Button
             type="button"
             size="sm"
-            disabled={creatingCampaign || demoMode || previewMode}
+            disabled={isCampaignActive || demoMode || previewMode}
             onClick={() => {
               if (!previewMode) void startCampaign();
             }}
@@ -545,11 +578,17 @@ export function ContentWorkspace({
                 ? "Preview fixture — campaign generation is disabled here"
                 : demoMode
                   ? "Campaign generation is paused in demo mode"
-                  : "Start this week’s content generation run"
+                  : isCampaignActive
+                    ? "The current campaign is actively processing"
+                    : "Start this week’s content generation run"
             }
           >
             <Plus className="h-4 w-4" aria-hidden />
-            {creatingCampaign ? "Starting campaign…" : "Generate campaign"}
+            {creatingCampaign
+              ? "Starting campaign…"
+              : isCampaignActive
+                ? "Campaign processing…"
+                : "Generate campaign"}
           </Button>
           <Button
             type="button"
@@ -581,6 +620,7 @@ export function ContentWorkspace({
           scopedSummary={scopedCampaignSummary}
           onDismiss={dismissProgress}
           onAuthorizeIdeationRetry={authorizeIdeationRetry}
+          onAuthorizeResearchRetry={authorizeResearchRetry}
           onReviewIdeas={reviewCampaignIdeas}
           retryBusy={retryBusy}
           clientResuming={clientResuming}
@@ -630,12 +670,16 @@ export function ContentWorkspace({
           <p className="font-display text-lg font-semibold text-text-primary">
             {hasActiveFilters
               ? "No content matches these filters."
-              : "No active campaign content yet."}
+              : isCampaignActive
+                ? "Campaign generation is in progress."
+                : "No active campaign content yet."}
           </p>
           <p className="mt-1 text-sm text-muted-foreground">
             {hasActiveFilters
               ? "Try a different status, type, or search. Enable Show archived to view published, rejected, or archived content."
-              : "Click Generate campaign to start a new weekly campaign with fresh marketing concepts."}
+              : isCampaignActive
+                ? "Live stage progress is shown in the campaign panel above. New concepts will appear here automatically once ready."
+                : "Click Generate campaign to start a new weekly campaign with fresh marketing concepts."}
           </p>
           {hasActiveFilters ? (
             <Button
@@ -652,12 +696,12 @@ export function ContentWorkspace({
             >
               Clear filters
             </Button>
-          ) : (
+          ) : !isCampaignActive ? (
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
               <Button
                 type="button"
                 size="sm"
-                disabled={creatingCampaign || demoMode || previewMode}
+                disabled={isCampaignActive || demoMode || previewMode}
                 onClick={() => {
                   if (!previewMode) void startCampaign();
                 }}
@@ -666,7 +710,7 @@ export function ContentWorkspace({
                 {creatingCampaign ? "Starting campaign…" : "Generate campaign"}
               </Button>
             </div>
-          )}
+          ) : null}
         </div>
       ) : (
         <div className="space-y-6">

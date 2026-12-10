@@ -20,7 +20,7 @@ import {
  * Note: Creatomate branding poll can exceed 60s (~300s worst case) — still a
  * known Hobby gap; Pro or off-request polling needed for long composes.
  */
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 type RouteContext = {
   params: { id: string };

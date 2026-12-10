@@ -5,7 +5,7 @@ import { requirePostMutationAccess } from "@/lib/api/require-post-access";
 import { kickAdvanceRun } from "@/lib/agents/run-advancement";
 
 /** Hobby ceiling is 60s (legacy Hobby default is ~10s without this). */
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 type RouteContext = {
   params: {

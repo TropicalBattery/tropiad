@@ -9,8 +9,8 @@ import { isVideoProductionEnabled } from "@/lib/creative/capabilities";
 import { pollVideoCompletion } from "@/lib/agents/visual";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-/** Hobby ceiling is 60s; raise to 300 on Pro if video polling batches time out. */
-export const maxDuration = 60;
+/** Vercel Pro ceiling for video completion polling batches. */
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
 
