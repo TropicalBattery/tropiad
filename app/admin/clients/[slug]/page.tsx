@@ -8,6 +8,8 @@ import { AdminPostsTab } from "@/components/admin/AdminPostsTab";
 import { getSessionUser } from "@/lib/auth/session";
 import { getRecurringFeedbackAlerts } from "@/lib/agents/rejection-feedback";
 import { getAdminBottleneckCount } from "@/lib/data/notification-counts";
+import { filterVisibleContentRuns } from "@/lib/live-uat/isolation";
+import { isPhase3WorkspaceUatVisible } from "@/lib/phase3-uat/controlled";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getWeekStartIso } from "@/lib/utils/dashboard";
 import type { Post, RunStep } from "@/lib/supabase/types";
@@ -64,6 +66,21 @@ export default async function AdminClientDetailPage({
   monthStart.setDate(1);
   monthStart.setHours(0, 0, 0, 0);
 
+  const showControlledUat = isPhase3WorkspaceUatVisible();
+  let overviewPostsQuery = admin
+    .from("posts")
+    .select(
+      "id, platform, pipeline_stage, gate1_status, gate2_status, published_at, engagement, created_at"
+    )
+    .eq("company_id", company.id)
+    .order("created_at", { ascending: false });
+  if (!showControlledUat) {
+    overviewPostsQuery = overviewPostsQuery
+      .neq("pipeline_stage", "live_uat")
+      .not("concept", "ilike", "%__PHASE23_LIVE_UAT__%")
+      .not("concept", "ilike", "%__PHASE24_VAL_UAT__%");
+  }
+
   const [
     brandResult,
     postsResult,
@@ -78,13 +95,7 @@ export default async function AdminClientDetailPage({
         .select("*")
         .eq("company_id", company.id)
         .maybeSingle(),
-      admin
-        .from("posts")
-        .select(
-          "id, platform, pipeline_stage, gate1_status, gate2_status, published_at, engagement, created_at"
-        )
-        .eq("company_id", company.id)
-        .order("created_at", { ascending: false }),
+      overviewPostsQuery,
       admin
         .from("cycles")
         .select("*")
@@ -101,13 +112,13 @@ export default async function AdminClientDetailPage({
         )
         .eq("company_id", company.id)
         .order("created_at", { ascending: false })
-        .limit(10),
+        .limit(20),
       admin
         .from("content_runs")
         .select("*")
         .eq("company_id", company.id)
         .order("week_start", { ascending: false })
-        .limit(5),
+        .limit(15),
       admin
         .from("cost_events")
         .select("estimated_cost_usd")
@@ -120,7 +131,13 @@ export default async function AdminClientDetailPage({
         .eq("pipeline_stage", "awaiting_connection"),
     ]);
 
-  const contentRuns = contentRunsResult.data ?? [];
+  const contentRuns = filterVisibleContentRuns(contentRunsResult.data ?? [], {
+    showControlledUat,
+  }).slice(0, 5);
+  const contentRunsWithSteps = filterVisibleContentRuns(
+    contentRunsWithStepsResult.data ?? [],
+    { showControlledUat }
+  ).slice(0, 10);
   const runIds = contentRuns.map((run) => run.id);
 
   let stepsByRunId: Record<string, RunStep[]> = {};
@@ -183,7 +200,7 @@ export default async function AdminClientDetailPage({
       postsTab={<AdminPostsTab companyId={company.id} />}
       cyclesTab={
         <AdminCyclesTab
-          contentRuns={(contentRunsWithStepsResult.data ?? []) as ContentRunWithSteps[]}
+          contentRuns={contentRunsWithSteps as ContentRunWithSteps[]}
         />
       }
       analyticsTab={<AdminAnalyticsTab companyId={company.id} />}

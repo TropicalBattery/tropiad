@@ -13,7 +13,9 @@ import {
   getActiveControlledUatWeekStart,
   isPhase3ControlledUatEnabled,
 } from "@/lib/phase3-uat/controlled";
+import { filterVisibleContentRuns } from "@/lib/live-uat/isolation";
 import { attachLatestVideoJobsToPosts } from "@/lib/production/video-job-state";
+import { getJamaicaWeekStartIso } from "@/lib/utils/dashboard";
 import { getCompanyPageContext } from "@/lib/data/company-page";
 import { withSupabaseTransientRetry } from "@/lib/supabase/resilience";
 import { createAdminClient } from "@/lib/supabase/server";
@@ -75,7 +77,7 @@ export default async function ClientApprovePage({
       async () =>
         await admin
           .from("content_runs")
-          .select("id, week_start, status")
+          .select("id, week_start, status, trend_brief")
           .eq("company_id", company.id)
           .order("week_start", { ascending: false })
           .limit(104),
@@ -83,11 +85,16 @@ export default async function ClientApprovePage({
     ),
   ]);
 
-  const contentRuns = (runsResult.data ?? []) as WorkspaceRun[];
+  const rawRuns = (runsResult.data ?? []) as Array<
+    WorkspaceRun & { trend_brief?: unknown }
+  >;
+  const contentRuns: WorkspaceRun[] = filterVisibleContentRuns(rawRuns, {
+    showControlledUat: capabilities.showControlledUat,
+  }).map(({ id, week_start, status }) => ({ id, week_start, status }));
 
   const defaultPreferredWeek = isPhase3ControlledUatEnabled()
     ? getActiveControlledUatWeekStart()
-    : undefined;
+    : getJamaicaWeekStartIso();
 
   const filters = parseWorkspaceFilters({
     ...searchParams,
@@ -96,9 +103,18 @@ export default async function ClientApprovePage({
   const legacyRun = contentRuns.find((run) => run.id === searchParams.run);
   if (legacyRun && filters.week === "all") {
     filters.week = legacyRun.week_start;
-  } else if (!searchParams.week && filters.week === "all") {
-    // Default to the current (newest) campaign after generation — not all history.
-    filters.week = resolveDefaultWorkspaceWeek(contentRuns, defaultPreferredWeek);
+  } else if (
+    (!searchParams.week && filters.week === "all") ||
+    (!capabilities.showControlledUat &&
+      filters.week !== "all" &&
+      filters.week >= "2099-01-01")
+  ) {
+    // Default to the current applicable Jamaica week (or newest real campaign) — never a UAT week in production.
+    filters.week = resolveDefaultWorkspaceWeek(
+      contentRuns,
+      defaultPreferredWeek,
+      { showControlledUat: capabilities.showControlledUat }
+    );
   }
 
   const includeArchived =

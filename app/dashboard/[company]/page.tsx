@@ -1,6 +1,8 @@
 import { ClientDashboardView } from "@/components/client/ClientDashboardView";
 import { ClientLayout } from "@/components/layout/ClientLayout";
 import { getCompanyPageContext } from "@/lib/data/company-page";
+import { filterVisibleContentRuns } from "@/lib/live-uat/isolation";
+import { isPhase3WorkspaceUatVisible } from "@/lib/phase3-uat/controlled";
 import { createAdminClient } from "@/lib/supabase/server";
 import type { Promotion, RunStep } from "@/lib/supabase/types";
 import { buildContentMixPercentages } from "@/lib/utils/client-dashboard";
@@ -13,27 +15,57 @@ type PageProps = {
 export default async function ClientDashboardPage({ params }: PageProps) {
   const { sessionUser, company, pendingApprovalCount } = await getCompanyPageContext(params.company);
   const admin = createAdminClient();
+  const showControlledUat = isPhase3WorkspaceUatVisible();
 
   const today = getTodayIso();
 
-  const [postsResult, contentRunResult, contentMixResult, promotionsResult, brandResult, scheduledPostsResult] =
+  let postsQuery = admin
+    .from("posts")
+    .select("*")
+    .eq("company_id", company.id)
+    .order("created_at", { ascending: false });
+  let contentMixQuery = admin
+    .from("posts")
+    .select("content_category")
+    .eq("company_id", company.id);
+  let scheduledPostsQuery = admin
+    .from("posts")
+    .select(
+      "id, concept, caption, platform, content_type, scheduled_at, image_url, pipeline_stage"
+    )
+    .eq("company_id", company.id)
+    .eq("gate2_status", "approved")
+    .not("scheduled_at", "is", null)
+    .gte("scheduled_at", new Date().toISOString())
+    .order("scheduled_at", { ascending: true })
+    .limit(6);
+
+  if (!showControlledUat) {
+    postsQuery = postsQuery
+      .neq("pipeline_stage", "live_uat")
+      .not("concept", "ilike", "%__PHASE23_LIVE_UAT__%")
+      .not("concept", "ilike", "%__PHASE24_VAL_UAT__%");
+    contentMixQuery = contentMixQuery
+      .neq("pipeline_stage", "live_uat")
+      .not("concept", "ilike", "%__PHASE23_LIVE_UAT__%")
+      .not("concept", "ilike", "%__PHASE24_VAL_UAT__%");
+    scheduledPostsQuery = scheduledPostsQuery
+      .neq("pipeline_stage", "live_uat")
+      .not("concept", "ilike", "%__PHASE23_LIVE_UAT__%")
+      .not("concept", "ilike", "%__PHASE24_VAL_UAT__%");
+  }
+
+  const [postsResult, contentRunsResult, contentMixResult, promotionsResult, brandResult, scheduledPostsResult] =
     await Promise.all([
-    admin
-      .from("posts")
-      .select("*")
-      .eq("company_id", company.id)
-      .order("created_at", { ascending: false }),
+    postsQuery,
     admin
       .from("content_runs")
       .select("*")
       .eq("company_id", company.id)
+      .order("week_start", { ascending: false })
       .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    admin
-      .from("posts")
-      .select("content_category")
-      .eq("company_id", company.id),
+      .limit(20),
+    contentMixQuery,
     admin
       .from("promotions")
       .select("*")
@@ -45,17 +77,7 @@ export default async function ClientDashboardPage({ params }: PageProps) {
       .select("active_platforms")
       .eq("company_id", company.id)
       .maybeSingle(),
-    admin
-      .from("posts")
-      .select(
-        "id, concept, caption, platform, content_type, scheduled_at, image_url, pipeline_stage"
-      )
-      .eq("company_id", company.id)
-      .eq("gate2_status", "approved")
-      .not("scheduled_at", "is", null)
-      .gte("scheduled_at", new Date().toISOString())
-      .order("scheduled_at", { ascending: true })
-      .limit(6),
+    scheduledPostsQuery,
   ]);
 
   const contentMix = buildContentMixPercentages(contentMixResult.data ?? []);
@@ -63,7 +85,10 @@ export default async function ClientDashboardPage({ params }: PageProps) {
     ? (promotionsResult.data as Promotion[])
     : [];
 
-  const contentRun = contentRunResult.data;
+  const contentRun =
+    filterVisibleContentRuns(contentRunsResult.data ?? [], {
+      showControlledUat,
+    })[0] ?? null;
   let runSteps: RunStep[] = [];
 
   if (contentRun) {

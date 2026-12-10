@@ -1,6 +1,7 @@
 import { ClientCalendarView } from "@/components/client/ClientCalendarView";
 import { ClientLayout } from "@/components/layout/ClientLayout";
 import { getCompanyPageContext } from "@/lib/data/company-page";
+import { isPhase3WorkspaceUatVisible } from "@/lib/phase3-uat/controlled";
 import { createAdminClient } from "@/lib/supabase/server";
 import {
   getMonthScheduledRange,
@@ -29,7 +30,8 @@ export default async function ClientCalendarPage({
   const timezone = brandConfig?.timezone ?? "America/Jamaica";
   const { start, end } = getMonthScheduledRange(timezone, year, month);
 
-  const { data: posts } = await admin
+  const showControlledUat = isPhase3WorkspaceUatVisible();
+  let postsQuery = admin
     .from("posts")
     .select("*")
     .eq("company_id", company.id)
@@ -37,6 +39,15 @@ export default async function ClientCalendarPage({
     .gte("scheduled_at", start)
     .lt("scheduled_at", end)
     .order("scheduled_at", { ascending: true });
+
+  if (!showControlledUat) {
+    postsQuery = postsQuery
+      .neq("pipeline_stage", "live_uat")
+      .not("concept", "ilike", "%__PHASE23_LIVE_UAT__%")
+      .not("concept", "ilike", "%__PHASE24_VAL_UAT__%");
+  }
+
+  const { data: posts } = await postsQuery;
 
   return (
     <ClientLayout

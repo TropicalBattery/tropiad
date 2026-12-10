@@ -2,6 +2,8 @@ import { ClientCyclesView } from "@/components/client/ClientCyclesView";
 import type { ContentRunWithSteps } from "@/components/client/ClientCyclesView";
 import { ClientLayout } from "@/components/layout/ClientLayout";
 import { getCompanyPageContext } from "@/lib/data/company-page";
+import { filterVisibleContentRuns } from "@/lib/live-uat/isolation";
+import { isPhase3WorkspaceUatVisible } from "@/lib/phase3-uat/controlled";
 import { createAdminClient } from "@/lib/supabase/server";
 
 type PageProps = {
@@ -12,8 +14,9 @@ export default async function ClientCyclesPage({ params }: PageProps) {
   const { sessionUser, company, pendingApprovalCount } =
     await getCompanyPageContext(params.company);
   const admin = createAdminClient();
+  const showControlledUat = isPhase3WorkspaceUatVisible();
 
-  const { data: runs } = await admin
+  const { data: rawRuns } = await admin
     .from("content_runs")
     .select(
       `
@@ -23,17 +26,30 @@ export default async function ClientCyclesPage({ params }: PageProps) {
     )
     .eq("company_id", company.id)
     .order("created_at", { ascending: false })
-    .limit(12);
+    .limit(24);
 
-  const runIds = (runs ?? []).map((run) => run.id);
-  const { data: posts } =
+  const runs = filterVisibleContentRuns(rawRuns ?? [], {
+    showControlledUat,
+  }).slice(0, 12);
+
+  const runIds = runs.map((run) => run.id);
+  let postsQuery =
     runIds.length > 0
-      ? await admin
+      ? admin
           .from("posts")
           .select("*")
           .eq("company_id", company.id)
           .in("run_id", runIds)
-      : { data: [] };
+      : null;
+
+  if (postsQuery && !showControlledUat) {
+    postsQuery = postsQuery
+      .neq("pipeline_stage", "live_uat")
+      .not("concept", "ilike", "%__PHASE23_LIVE_UAT__%")
+      .not("concept", "ilike", "%__PHASE24_VAL_UAT__%");
+  }
+
+  const { data: posts } = postsQuery ? await postsQuery : { data: [] };
 
   return (
     <ClientLayout

@@ -41,17 +41,29 @@ export const DEFAULT_WORKSPACE_FILTERS: WorkspaceFilters = {
   includeArchived: false,
 };
 
-/** Prefer newest run week (current campaign) over showing every historical week. */
+/**
+ * Prefer the active campaign week when present in `runs`; otherwise pick the
+ * newest visible campaign week. Never defaults to a 2099-* UAT week unless
+ * `showControlledUat` is true or `preferredWeek` explicitly targets it.
+ */
 export function resolveDefaultWorkspaceWeek(
   runs: WorkspaceRun[],
-  preferredWeek?: string | null
+  preferredWeek?: string | null,
+  options: { showControlledUat?: boolean } = {}
 ): string {
+  const showControlledUat = options.showControlledUat === true;
+  const eligibleRuns = showControlledUat
+    ? runs
+    : runs.filter((run) => run.week_start < "2099-01-01");
+
   if (preferredWeek && /^\d{4}-\d{2}-\d{2}$/.test(preferredWeek)) {
-    if (runs.some((run) => run.week_start === preferredWeek)) {
+    const targetPool =
+      preferredWeek >= "2099-01-01" && showControlledUat ? runs : eligibleRuns;
+    if (targetPool.some((run) => run.week_start === preferredWeek)) {
       return preferredWeek;
     }
   }
-  const weeks = listWorkspaceWeeks(runs);
+  const weeks = listWorkspaceWeeks(eligibleRuns);
   return weeks[0] ?? "all";
 }
 

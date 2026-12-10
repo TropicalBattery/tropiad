@@ -1,11 +1,11 @@
-import { format, startOfWeek } from "date-fns";
-
 import { requireOperatorSession } from "@/lib/auth/session";
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { loadCampaignProgress } from "@/lib/agents/campaign-progress";
+import { filterVisibleContentRuns } from "@/lib/live-uat/isolation";
 import {
   getActiveControlledUatWeekStart,
   isPhase3ControlledUatEnabled,
+  isPhase3WorkspaceUatVisible,
 } from "@/lib/phase3-uat/controlled";
 import { getSingleCompanyId } from "@/lib/config/single-company";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -13,11 +13,12 @@ import {
   isTransientNetworkError,
   withSupabaseTransientRetry,
 } from "@/lib/supabase/resilience";
+import { getJamaicaWeekStartIso } from "@/lib/utils/dashboard";
 
 export const dynamic = "force-dynamic";
 
 function currentWeekStart(): string {
-  return format(startOfWeek(new Date(), { weekStartsOn: 1 }), "yyyy-MM-dd");
+  return getJamaicaWeekStartIso();
 }
 
 /**
@@ -42,7 +43,7 @@ export async function GET(request: Request) {
         async () =>
           await admin
             .from("content_runs")
-            .select("id, week_start, status, created_at, updated_at")
+            .select("id, week_start, status, trend_brief, created_at, updated_at")
             .eq("company_id", companyId)
             .order("week_start", { ascending: false })
             .limit(20),
@@ -54,7 +55,16 @@ export async function GET(request: Request) {
           isTransientNetworkError(runsError) ? 503 : 500
         );
       }
-      return apiSuccess({ runs: runs ?? [] });
+      const visibleRuns = filterVisibleContentRuns(runs ?? [], {
+        showControlledUat: isPhase3WorkspaceUatVisible(),
+      }).map(({ id, week_start, status, created_at, updated_at }) => ({
+        id,
+        week_start,
+        status,
+        created_at,
+        updated_at,
+      }));
+      return apiSuccess({ runs: visibleRuns });
     }
 
     let runId = runIdParam;

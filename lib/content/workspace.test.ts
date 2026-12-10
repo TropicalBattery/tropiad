@@ -10,10 +10,16 @@ import {
   getPostWeekStart,
   listWorkspaceWeeks,
   parseWorkspaceFilters,
+  resolveDefaultWorkspaceWeek,
   selectWorkspaceBaseline,
   sortWorkspacePosts,
   type WorkspaceRun,
 } from "@/lib/content/workspace";
+import {
+  filterVisibleContentRuns,
+  isUatContentRun,
+} from "@/lib/live-uat/isolation";
+import { getJamaicaWeekStartIso } from "@/lib/utils/dashboard";
 import type { Post } from "@/lib/supabase/types";
 
 function makePost(overrides: Partial<Post> = {}): Post {
@@ -318,5 +324,99 @@ describe("getPostHeadline", () => {
     expect(getPostHeadline({ concept: " ", caption: null })).toBe(
       "Untitled content"
     );
+  });
+});
+
+describe("production campaign selection, Jamaica week calculation & UAT run isolation", () => {
+  it("computes Monday week_start in America/Jamaica timezone even when UTC is already Monday", () => {
+    // Thursday Dec 10, 2026 18:05 JA (23:05 UTC) -> Monday 2026-12-07
+    expect(getJamaicaWeekStartIso(new Date("2026-12-10T23:05:00Z"))).toBe(
+      "2026-12-07"
+    );
+    // Sunday Dec 13, 2026 21:00 JA = Monday Dec 14, 2026 02:00 UTC -> STILL 2026-12-07 in Jamaica!
+    expect(getJamaicaWeekStartIso(new Date("2026-12-14T02:00:00Z"))).toBe(
+      "2026-12-07"
+    );
+    // Monday Dec 14, 2026 00:05 JA = Monday Dec 14, 2026 05:05 UTC -> rolls to 2026-12-14
+    expect(getJamaicaWeekStartIso(new Date("2026-12-14T05:05:00Z"))).toBe(
+      "2026-12-14"
+    );
+  });
+
+  it("excludes 2099 UAT runs and UAT-flagged runs in production while preserving all genuine production runs", () => {
+    const runs = [
+      {
+        id: "run-uat",
+        week_start: "2099-12-20",
+        status: "gate1_pending",
+        trend_brief: { live_uat: true, phase3_controlled_uat: true },
+      },
+      {
+        id: "run-prod-new",
+        week_start: "2026-09-28",
+        status: "complete",
+        trend_brief: { industry: "Automotive" },
+      },
+      {
+        id: "run-prod-old",
+        week_start: "2026-09-21",
+        status: "complete",
+        trend_brief: null,
+      },
+    ];
+
+    expect(isUatContentRun(runs[0])).toBe(true);
+    expect(isUatContentRun(runs[1])).toBe(false);
+    expect(isUatContentRun(runs[2])).toBe(false);
+
+    const prodVisible = filterVisibleContentRuns(runs, {
+      showControlledUat: false,
+    });
+    expect(prodVisible.map((r) => r.week_start)).toEqual([
+      "2026-09-28",
+      "2026-09-21",
+    ]);
+
+    const localUatVisible = filterVisibleContentRuns(runs, {
+      showControlledUat: true,
+    });
+    expect(localUatVisible.map((r) => r.week_start)).toEqual([
+      "2099-12-20",
+      "2026-09-28",
+      "2026-09-21",
+    ]);
+  });
+
+  it("never defaults production workspace to 2099 UAT week and prefers active Jamaica week when present", () => {
+    const runsWithoutCurrent: WorkspaceRun[] = [
+      { id: "run-uat", week_start: "2099-12-20", status: "gate1_pending" },
+      { id: "run-sep28", week_start: "2026-09-28", status: "complete" },
+      { id: "run-sep21", week_start: "2026-09-21", status: "complete" },
+    ];
+
+    // Production without a 2026-12-07 run yet: falls back to newest genuine production run, never 2099-12-20
+    expect(
+      resolveDefaultWorkspaceWeek(runsWithoutCurrent, "2026-12-07", {
+        showControlledUat: false,
+      })
+    ).toBe("2026-09-28");
+
+    // Production once 2026-12-07 campaign exists: defaults directly to 2026-12-07
+    const runsWithCurrent: WorkspaceRun[] = [
+      ...runsWithoutCurrent,
+      { id: "run-dec07", week_start: "2026-12-07", status: "gate1_pending" },
+    ];
+    expect(
+      resolveDefaultWorkspaceWeek(runsWithCurrent, "2026-12-07", {
+        showControlledUat: false,
+      })
+    ).toBe("2026-12-07");
+
+    // Local controlled UAT preserves defaulting to 2099-12-20
+    expect(
+      resolveDefaultWorkspaceWeek(runsWithoutCurrent, "2099-12-20", {
+        showControlledUat: true,
+      })
+    ).toBe("2099-12-20");
   });
 });

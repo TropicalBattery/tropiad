@@ -9,6 +9,7 @@ import {
   sortWorkspacePosts,
   type WorkspaceRun,
 } from "@/lib/content/workspace";
+import { filterVisibleContentRuns } from "@/lib/live-uat/isolation";
 import { attachLatestVideoJobsToPosts } from "@/lib/production/video-job-state";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
@@ -68,7 +69,7 @@ export async function GET(request: Request, { params }: RouteContext) {
         async () =>
           await admin
             .from("content_runs")
-            .select("id, week_start, status")
+            .select("id, week_start, status, trend_brief")
             .eq("company_id", access.companyId)
             .order("week_start", { ascending: false })
             .limit(104),
@@ -88,7 +89,12 @@ export async function GET(request: Request, { params }: RouteContext) {
       admin as unknown as import("@supabase/supabase-js").SupabaseClient,
       rawAllPosts
     );
-    const contentRuns = (runsResult.data ?? []) as WorkspaceRun[];
+    const rawRuns = (runsResult.data ?? []) as Array<
+      WorkspaceRun & { trend_brief?: unknown }
+    >;
+    const contentRuns: WorkspaceRun[] = filterVisibleContentRuns(rawRuns, {
+      showControlledUat: capabilities.showControlledUat,
+    }).map(({ id, week_start, status }) => ({ id, week_start, status }));
 
     const includeArchived =
       filters.includeArchived || filters.status === "archived";

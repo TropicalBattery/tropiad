@@ -34,6 +34,7 @@ const ARCHIVE_STATUS_OPTIONS: Array<{
 type WorkspaceFiltersProps = {
   filters: Filters;
   weeks: string[];
+  currentWeek?: string;
   view: WorkspaceViewMode;
   summary?: WorkspaceSummaryCounts;
   onChange: (patch: Partial<Filters>) => void;
@@ -75,6 +76,7 @@ export function formatCampaignWeekRange(week: string): string {
 export function WorkspaceFilters({
   filters,
   weeks,
+  currentWeek,
   view,
   summary,
   onChange,
@@ -166,11 +168,15 @@ export function WorkspaceFilters({
               {weeks.map((week) => {
                 const range = formatCampaignWeekRange(week);
                 const uatSuffix = week >= "2099-01-01" ? " (UAT)" : "";
+                const prefix =
+                  currentWeek && week === currentWeek
+                    ? "Current · "
+                    : week === weeks[0]
+                      ? "Latest · "
+                      : "";
                 return (
                   <SelectItem key={week} value={week}>
-                    {week === weeks[0]
-                      ? `Current · ${range}${uatSuffix}`
-                      : `${range}${uatSuffix}`}
+                    {`${prefix}${range}${uatSuffix}`}
                   </SelectItem>
                 );
               })}

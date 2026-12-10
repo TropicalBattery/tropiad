@@ -11,6 +11,30 @@ export function getPlatformStyle(platform: string): string {
   return PLATFORM_STYLES[platform] ?? "status-pill status-pill-platform";
 }
 
+export const JAMAICA_TIMEZONE = "America/Jamaica";
+
+/**
+ * Compute the Monday (`yyyy-MM-dd`) of the calendar week containing `date`
+ * in Jamaica's timezone (`America/Jamaica`, UTC-5 year-round).
+ * Safe on UTC Vercel servers where Sunday evening JA is already Monday UTC.
+ */
+export function getJamaicaWeekStartIso(date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: JAMAICA_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const year = Number(parts.find((p) => p.type === "year")?.value);
+  const month = Number(parts.find((p) => p.type === "month")?.value);
+  const day = Number(parts.find((p) => p.type === "day")?.value);
+  const jaDateUtc = new Date(Date.UTC(year, month - 1, day));
+  const dow = jaDateUtc.getUTCDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+  const offsetToMonday = dow === 0 ? -6 : 1 - dow;
+  jaDateUtc.setUTCDate(jaDateUtc.getUTCDate() + offsetToMonday);
+  return jaDateUtc.toISOString().slice(0, 10);
+}
+
 export function getCurrentWeekStart(date = new Date()): Date {
   return startOfWeek(date, { weekStartsOn: 1 });
 }
@@ -22,7 +46,7 @@ export function getWeekRangeLabel(date = new Date()): string {
 }
 
 export function getWeekStartIso(date = new Date()): string {
-  return format(getCurrentWeekStart(date), "yyyy-MM-dd");
+  return getJamaicaWeekStartIso(date);
 }
 
 export function formatScheduledAt(

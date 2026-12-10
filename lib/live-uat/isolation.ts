@@ -61,3 +61,43 @@ export function liveUatExclusionFilter(): string {
 export function activeLiveUatConceptFilter(): string {
   return `%${getActiveLiveUatProfile().marker}%`;
 }
+
+/**
+ * Identify a UAT content_runs row (2099-* isolated weeks or trend_brief UAT flags).
+ * Never misclassifies genuine production runs with real calendar week_start dates.
+ */
+export function isUatContentRun(run: {
+  week_start?: string | null;
+  trend_brief?: unknown;
+}): boolean {
+  if (typeof run.week_start === "string" && run.week_start >= "2099-01-01") {
+    return true;
+  }
+  const brief =
+    run.trend_brief && typeof run.trend_brief === "object"
+      ? (run.trend_brief as Record<string, unknown>)
+      : null;
+  if (
+    brief?.live_uat === true ||
+    brief?.phase3_controlled_uat === true ||
+    brief?.isolate_from_cron === true
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Filter content_runs for campaign selectors, campaign history, dashboard stats,
+ * and Content Workspace visibility.
+ * - Production (`showControlledUat = false`): excludes ALL UAT runs.
+ * - Local controlled UAT (`showControlledUat = true`): preserves UAT runs alongside real runs.
+ */
+export function filterVisibleContentRuns<
+  T extends { week_start?: string | null; trend_brief?: unknown }
+>(runs: T[], options: { showControlledUat?: boolean } = {}): T[] {
+  if (options.showControlledUat === true) {
+    return runs;
+  }
+  return runs.filter((run) => !isUatContentRun(run));
+}

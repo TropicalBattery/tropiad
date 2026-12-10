@@ -19,7 +19,7 @@
 // -- alter table posts add column if not exists run_id uuid references content_runs(id);
 // -- create table cost_events (...);
 
-import { startOfWeek, format } from "date-fns";
+import { getJamaicaWeekStartIso } from "@/lib/utils/dashboard";
 
 import { generateCaption, generateConcepts, type Platform } from "@/lib/agents/copywriter";
 import {
@@ -70,7 +70,7 @@ import type { BrandConfig, ContentRun, Json, Post } from "@/lib/supabase/types";
 import { Resend } from "resend";
 
 function getWeekStartDate(): string {
-  return format(startOfWeek(new Date(), { weekStartsOn: 1 }), "yyyy-MM-dd");
+  return getJamaicaWeekStartIso();
 }
 
 function parseTrendBrief(value: Json | null): TrendBrief | null {

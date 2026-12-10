@@ -435,8 +435,11 @@ export function ContentWorkspace({
   );
 
   const defaultWeek = useMemo(
-    () => resolveDefaultWorkspaceWeek(contentRuns, defaultPreferredWeek),
-    [contentRuns, defaultPreferredWeek]
+    () =>
+      resolveDefaultWorkspaceWeek(contentRuns, defaultPreferredWeek, {
+        showControlledUat: capabilities.showControlledUat,
+      }),
+    [capabilities.showControlledUat, contentRuns, defaultPreferredWeek]
   );
   const hasActiveFilters =
     filters.status !== DEFAULT_WORKSPACE_FILTERS.status ||
@@ -589,6 +592,7 @@ export function ContentWorkspace({
       <WorkspaceFilters
         filters={filters}
         weeks={weeks}
+        currentWeek={defaultPreferredWeek}
         view={view}
         summary={summary}
         onChange={patchFilters}
@@ -596,7 +600,7 @@ export function ContentWorkspace({
         onClear={() =>
           setFilters({
             ...DEFAULT_WORKSPACE_FILTERS,
-            week: resolveDefaultWorkspaceWeek(contentRuns, defaultPreferredWeek),
+            week: defaultWeek,
           })
         }
         hasActiveFilters={hasActiveFilters}
@@ -642,7 +646,7 @@ export function ContentWorkspace({
               onClick={() =>
                 setFilters({
                   ...DEFAULT_WORKSPACE_FILTERS,
-                  week: resolveDefaultWorkspaceWeek(contentRuns, defaultPreferredWeek),
+                  week: defaultWeek,
                 })
               }
             >

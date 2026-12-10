@@ -5,6 +5,8 @@ import type { ContentRunWithSteps } from "@/components/admin/AdminCyclesTab";
 import { AdminLayout } from "@/components/layout/AdminLayout";
 import { getSessionUser } from "@/lib/auth/session";
 import { getAdminBottleneckCount } from "@/lib/data/notification-counts";
+import { filterVisibleContentRuns } from "@/lib/live-uat/isolation";
+import { isPhase3WorkspaceUatVisible } from "@/lib/phase3-uat/controlled";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
@@ -44,13 +46,17 @@ export default async function AdminCyclesPage() {
     );
   }
 
+  const visibleRuns = filterVisibleContentRuns(runs ?? [], {
+    showControlledUat: isPhase3WorkspaceUatVisible(),
+  });
+
   return (
     <AdminLayout
       title="Cycles"
       sessionUser={sessionUser}
       notificationCount={notificationCount}
     >
-      <AdminCyclesTab contentRuns={(runs ?? []) as ContentRunWithSteps[]} />
+      <AdminCyclesTab contentRuns={visibleRuns as ContentRunWithSteps[]} />
     </AdminLayout>
   );
 }

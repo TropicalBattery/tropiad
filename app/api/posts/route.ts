@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { requireAppSession } from "@/lib/api/require-post-access";
+import { isPhase3WorkspaceUatVisible } from "@/lib/phase3-uat/controlled";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { PostInsert } from "@/lib/supabase/types";
 
@@ -47,6 +48,13 @@ export async function GET(request: NextRequest) {
       .select("*")
       .eq("company_id", companyId)
       .order("created_at", { ascending: false });
+
+    if (!isPhase3WorkspaceUatVisible()) {
+      query = query
+        .neq("pipeline_stage", "live_uat")
+        .not("concept", "ilike", "%__PHASE23_LIVE_UAT__%")
+        .not("concept", "ilike", "%__PHASE24_VAL_UAT__%");
+    }
 
     if (gate1Status) {
       query = query.eq("gate1_status", gate1Status);
