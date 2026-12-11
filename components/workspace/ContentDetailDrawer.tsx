@@ -1,8 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { format } from "date-fns";
-import { AlertTriangle, X } from "lucide-react";
+import { AlertTriangle, Camera, Link2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import {
@@ -49,6 +50,10 @@ import {
   type WorkspaceActionKey,
 } from "@/lib/content/workspace";
 import { stripInternalUatMarkers } from "@/lib/live-uat/isolation";
+import {
+  stripTechnicalResolveWarnings,
+  type PostPhotoReadiness,
+} from "@/lib/products/photo-readiness";
 import type {
   PostWithProductionState,
   VideoExpenditureSummary,
@@ -66,6 +71,7 @@ type ContentDetailDrawerProps = {
   open: boolean;
   initialShowFeedback?: boolean;
   productPhoto?: WorkspaceProductPhotoSummary | null;
+  photoReadiness?: PostPhotoReadiness | null;
   promotion?: WorkspacePromotionSummary | null;
   canAuthorize: boolean;
   capabilities?: WorkspaceCapabilities;
@@ -77,6 +83,7 @@ type ContentDetailDrawerProps = {
     action: WorkspaceActionKey,
     payload?: WorkspaceActionPayload
   ) => Promise<boolean>;
+  onLinkPhoto?: (post: Post, photoId?: string) => Promise<void> | void;
 };
 
 const CONFIRM_COPY: Partial<
@@ -193,6 +200,7 @@ export function ContentDetailDrawer({
   open,
   initialShowFeedback = false,
   productPhoto,
+  photoReadiness,
   promotion,
   canAuthorize,
   capabilities = DEFAULT_WORKSPACE_CAPABILITIES,
@@ -200,6 +208,7 @@ export function ContentDetailDrawer({
   busy,
   onOpenChange,
   onAction,
+  onLinkPhoto,
 }: ContentDetailDrawerProps) {
   const [showFeedback, setShowFeedback] = useState(initialShowFeedback);
   const [feedback, setFeedback] = useState("");
@@ -421,10 +430,58 @@ export function ContentDetailDrawer({
                 </div>
               ) : null}
 
+              {photoReadiness && photoReadiness.status !== "ready" ? (
+                <div
+                  role="alert"
+                  className={
+                    photoReadiness.canLinkNow
+                      ? "space-y-2 rounded-lg border border-emerald-300/70 bg-emerald-50/85 px-3 py-2.5 text-sm text-emerald-950 dark:border-emerald-800/70 dark:bg-emerald-950/35 dark:text-emerald-100"
+                      : "space-y-2 rounded-lg border border-amber-300/70 bg-amber-50/90 px-3 py-2.5 text-sm text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-100"
+                  }
+                >
+                  <div className="flex items-start gap-2">
+                    {photoReadiness.canLinkNow ? (
+                      <Link2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" aria-hidden />
+                    ) : (
+                      <Camera className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" aria-hidden />
+                    )}
+                    <div className="space-y-0.5">
+                      <p className="font-semibold">{photoReadiness.label}</p>
+                      <p className="text-xs opacity-90">{photoReadiness.message}</p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {photoReadiness.canLinkNow && onLinkPhoto ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() =>
+                          void onLinkPhoto(
+                            post,
+                            photoReadiness.candidatePhotoId ?? undefined
+                          )
+                        }
+                      >
+                        {photoReadiness.actionLabel ?? "Link confirmed photo"}
+                      </Button>
+                    ) : photoReadiness.actionHref && photoReadiness.actionLabel ? (
+                      <Button asChild size="sm" variant="outline">
+                        <Link href={photoReadiness.actionHref}>
+                          {photoReadiness.actionLabel}
+                        </Link>
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
               {post.concept ? (
                 <Field label="Marketing concept">
                   <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">
-                    {stripInternalUatMarkers(post.concept) || post.concept}
+                    {stripTechnicalResolveWarnings(
+                      stripInternalUatMarkers(post.concept)
+                    ) || stripTechnicalResolveWarnings(post.concept)}
                   </p>
                 </Field>
               ) : null}
@@ -432,7 +489,7 @@ export function ContentDetailDrawer({
               <Field label="Caption & hashtags">
                 {post.caption ? (
                   <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">
-                    {post.caption}
+                    {stripTechnicalResolveWarnings(post.caption)}
                   </p>
                 ) : (
                   <p className="text-sm text-muted-foreground">No caption yet.</p>
@@ -740,16 +797,26 @@ export function ContentDetailDrawer({
                 </p>
               ) : null}
               <div className="flex flex-wrap gap-2">
-                {primaryActions.map((action) => (
-                  <Button
-                    key={action}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void run(action)}
-                  >
-                    {WORKSPACE_ACTION_LABELS[action]}
-                  </Button>
-                ))}
+                {primaryActions.map((action) => {
+                  const blockedByPhoto =
+                    action === "approve_idea" &&
+                    Boolean(photoReadiness?.blocksProduction);
+                  return (
+                    <Button
+                      key={action}
+                      type="button"
+                      disabled={busy || blockedByPhoto}
+                      title={
+                        blockedByPhoto && photoReadiness
+                          ? `${photoReadiness.label}: ${photoReadiness.message}`
+                          : undefined
+                      }
+                      onClick={() => void run(action)}
+                    >
+                      {WORKSPACE_ACTION_LABELS[action]}
+                    </Button>
+                  );
+                })}
                 {canRejectIdea ? (
                   <Button
                     type="button"

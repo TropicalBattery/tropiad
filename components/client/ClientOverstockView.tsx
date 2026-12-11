@@ -13,6 +13,7 @@ import {
   Layers,
   Package,
   Play,
+  PlusCircle,
   RefreshCw,
   Sparkles,
   Tag,
@@ -20,8 +21,21 @@ import {
 import { toast } from "sonner";
 
 import { OverstockPerformancePanel } from "@/components/client/OverstockPerformancePanel";
-import { OverstockQueueReconciliationPanel } from "@/components/client/OverstockQueueReconciliationPanel";
+import {
+  OverstockQueueReconciliationPanel,
+  type CurrentActiveCampaignInfo,
+} from "@/components/client/OverstockQueueReconciliationPanel";
 import { ProductPhotoLibrary } from "@/components/dashboard/ProductPhotoLibrary";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
@@ -43,6 +57,7 @@ import type {
   MarketingReadinessResult,
   MarketingReadinessState,
 } from "@/lib/overstock/readiness";
+import type { OverstockTrackerEntry } from "@/lib/overstock/tracker";
 import type { PromotionConflict } from "@/lib/promotions/coordination";
 import type {
   OverstockItem,
@@ -57,6 +72,8 @@ export type OverstockDashboardEnrichment = {
   policy: OverstockPolicyConfig;
   queuedSelections: QueueSelectionRecord[];
   reconciliation: QueueReconciliationItem[];
+  trackerEntries?: OverstockTrackerEntry[];
+  currentCampaign?: CurrentActiveCampaignInfo | null;
   expiredOrDisqualifiedCount: number;
   activeOverstockCampaignCount: number;
   photoConfirmRequiredCount: number;
@@ -79,10 +96,19 @@ type ClientOverstockViewProps = {
   items: OverstockItem[];
   initialQueued: QueuedOverstockSelection | null;
   initialRecommendations?: OverstockRecommendation[];
+  initialTab?: ActiveTab;
   userEmail: string | null;
   loadError?: string | null;
   currentRunStatus: string | null;
   enrichment?: OverstockDashboardEnrichment;
+};
+
+type PendingAddTarget = {
+  sku: string;
+  productName: string;
+  selectionId?: string;
+  recommendationId?: string;
+  photoReady: boolean;
 };
 
 type ActiveTab = "recommendations" | "inventory" | "photos" | "performance";
@@ -173,6 +199,7 @@ export function ClientOverstockView({
   items,
   initialQueued,
   initialRecommendations = [],
+  initialTab = "recommendations",
   userEmail,
   loadError = null,
   currentRunStatus,
@@ -185,7 +212,7 @@ export function ClientOverstockView({
   const runWouldFeatureOverstock =
     currentRunStatus == null || currentRunStatus === "pending";
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>("recommendations");
+  const [activeTab, setActiveTab] = useState<ActiveTab>(initialTab);
   const [onlyOver12, setOnlyOver12] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [postCount, setPostCount] = useState(1);
@@ -200,6 +227,86 @@ export function ClientOverstockView({
   const [isPending, startTransition] = useTransition();
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [pendingAddTarget, setPendingAddTarget] =
+    useState<PendingAddTarget | null>(null);
+  const [addingToCurrent, setAddingToCurrent] = useState(false);
+
+  const currentCampaign = enrichment?.currentCampaign ?? null;
+  const currentCampaignSkuSet = useMemo(
+    () =>
+      new Set(
+        (currentCampaign?.existingSkus ?? []).map((s) => s.trim().toUpperCase())
+      ),
+    [currentCampaign]
+  );
+
+  async function confirmAddToCurrentCampaign(
+    overrideReason?: string
+  ): Promise<void> {
+    if (!pendingAddTarget) return;
+    setAddingToCurrent(true);
+    setActionError(null);
+    setSuccessMessage(null);
+    try {
+      const response = await fetch("/api/overstock/add-to-current-campaign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          confirmed: true,
+          sku: pendingAddTarget.sku,
+          selectionId: pendingAddTarget.selectionId,
+          recommendationId: pendingAddTarget.recommendationId,
+          cooldownOverrideReason: overrideReason,
+        }),
+      });
+      const payload = (await response.json()) as {
+        data: {
+          post?: { id: string };
+          weekStart?: string;
+          message?: string;
+          overridable?: boolean;
+        } | null;
+        error: string | null;
+      };
+
+      if (!response.ok || payload.error || !payload.data) {
+        if (
+          response.status === 409 &&
+          payload.data?.overridable &&
+          !overrideReason
+        ) {
+          const reason = window.prompt(
+            `${payload.error}\n\nEnter a business justification to override the repeat-campaign cooldown:`
+          );
+          if (reason && reason.trim().length >= 5) {
+            setAddingToCurrent(false);
+            return confirmAddToCurrentCampaign(reason.trim());
+          }
+        }
+        throw new Error(
+          payload.error ?? "Failed to add overstock concept to current campaign."
+        );
+      }
+
+      const msg =
+        payload.data.message ??
+        `Added ${pendingAddTarget.sku} to current campaign for Gate 1 review.`;
+      setSuccessMessage(msg);
+      toast.success(msg);
+      setPendingAddTarget(null);
+      setSelected(new Set());
+      router.refresh();
+    } catch (error) {
+      const msg =
+        error instanceof Error
+          ? error.message
+          : "Failed to add overstock concept to current campaign.";
+      setActionError(msg);
+      toast.error(msg);
+    } finally {
+      setAddingToCurrent(false);
+    }
+  }
 
   useEffect(() => {
     setRecommendations(initialRecommendations);
@@ -634,15 +741,49 @@ export function ClientOverstockView({
         {/* Contextual actions */}
         <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#E5E7EB] pt-3 dark:border-[#2a2a2a]">
           {canQueue ? (
-            <Button
-              type="button"
-              size="sm"
-              disabled={actionsBusy}
-              onClick={() => void handleApproveRecommendation(rec)}
-              className="bg-[#CC2B2B] text-white hover:bg-[#b02323]"
-            >
-              {isApproving ? "Queueing..." : "Approve & Queue"}
-            </Button>
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={actionsBusy || addingToCurrent}
+                onClick={() => void handleApproveRecommendation(rec)}
+                className="text-xs"
+              >
+                {isApproving ? "Queueing..." : "Queue for next campaign"}
+              </Button>
+              {currentCampaign ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={
+                    actionsBusy ||
+                    addingToCurrent ||
+                    currentCampaign.remainingSlots <= 0 ||
+                    currentCampaignSkuSet.has(primarySku)
+                  }
+                  title={
+                    currentCampaignSkuSet.has(primarySku)
+                      ? `${primarySku} is already in the current campaign (${currentCampaign.weekStart}).`
+                      : currentCampaign.remainingSlots <= 0
+                        ? `Current campaign (${currentCampaign.weekStart}) has reached the weekly cap (${currentCampaign.existingOverstockCount}/${currentCampaign.maxWeeklyOverstockConcepts}).`
+                        : `Generate 1 additional overstock concept for week ${currentCampaign.weekStart} into Gate 1 review.`
+                  }
+                  onClick={() =>
+                    setPendingAddTarget({
+                      sku: primarySku,
+                      productName: rec.product_name,
+                      recommendationId: rec.id,
+                      photoReady: Boolean(photo?.confirmedActive),
+                    })
+                  }
+                  className="bg-[#CC2B2B] text-xs text-white hover:bg-[#b02323]"
+                >
+                  <PlusCircle className="mr-1 h-3.5 w-3.5" />
+                  Add to current campaign
+                </Button>
+              ) : null}
+            </>
           ) : (
             <span className="text-xs font-medium text-[#6b7280] dark:text-slate-400">
               Status: {rec.status}
@@ -878,15 +1019,18 @@ export function ClientOverstockView({
         </div>
       ) : null}
 
-      {/* Queue Reconciliation Panel */}
+      {/* Full-Lifecycle Overstock Campaign Tracker */}
       {enrichment ? (
         <OverstockQueueReconciliationPanel
           queuedSelections={enrichment.queuedSelections}
           reconciliation={enrichment.reconciliation}
+          trackerEntries={enrichment.trackerEntries}
+          currentCampaign={currentCampaign}
           maxWeeklyOverstockConcepts={
             enrichment.policy.maxWeeklyOverstockConcepts
           }
           onReconciled={() => router.refresh()}
+          onRequestAddToCurrentCampaign={(target) => setPendingAddTarget(target)}
         />
       ) : null}
 
@@ -1032,12 +1176,54 @@ export function ClientOverstockView({
               <Button
                 type="button"
                 size="sm"
-                disabled={selectedItems.length === 0 || actionsBusy}
+                variant="outline"
+                disabled={selectedItems.length === 0 || actionsBusy || addingToCurrent}
                 onClick={handleQueue}
-                className="bg-[#CC2B2B] text-white hover:bg-[#b02323]"
               >
-                Queue Selected
+                Queue for next campaign
               </Button>
+              {currentCampaign ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={
+                    selectedItems.length !== 1 ||
+                    actionsBusy ||
+                    addingToCurrent ||
+                    currentCampaign.remainingSlots <= 0 ||
+                    currentCampaignSkuSet.has(
+                      selectedItems[0]?.sku.trim().toUpperCase() ?? ""
+                    )
+                  }
+                  title={
+                    selectedItems.length !== 1
+                      ? "Select exactly 1 SKU to add a single concept to the current campaign."
+                      : currentCampaignSkuSet.has(
+                            selectedItems[0].sku.trim().toUpperCase()
+                          )
+                        ? `${selectedItems[0].sku} is already in week ${currentCampaign.weekStart}.`
+                        : currentCampaign.remainingSlots <= 0
+                          ? `Weekly overstock limit (${currentCampaign.maxWeeklyOverstockConcepts}) reached for ${currentCampaign.weekStart}.`
+                          : `Generate 1 additional overstock concept for week ${currentCampaign.weekStart} into Gate 1 review.`
+                  }
+                  onClick={() => {
+                    const item = selectedItems[0];
+                    if (!item) return;
+                    const key = item.sku.trim().toUpperCase();
+                    setPendingAddTarget({
+                      sku: item.sku,
+                      productName: item.product_name,
+                      photoReady: Boolean(
+                        enrichment?.photoPreviewBySku[key]?.confirmedActive
+                      ),
+                    });
+                  }}
+                  className="bg-[#CC2B2B] text-white hover:bg-[#b02323]"
+                >
+                  <PlusCircle className="mr-1.5 h-3.5 w-3.5" />
+                  Add to current campaign
+                </Button>
+              ) : null}
             </div>
           </div>
 
@@ -1153,6 +1339,82 @@ export function ClientOverstockView({
       {activeTab === "performance" && enrichment ? (
         <OverstockPerformancePanel report={enrichment.performanceReport} />
       ) : null}
+
+      {/* Explicit operator confirmation before paid single-concept addition */}
+      <AlertDialog
+        open={pendingAddTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !addingToCurrent) {
+            setPendingAddTarget(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Add overstock concept to current campaign?
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2.5 text-sm text-muted-foreground">
+                <p>
+                  This will generate <strong>1 additional concept</strong> for{" "}
+                  <strong className="text-foreground">
+                    {pendingAddTarget?.productName} ({pendingAddTarget?.sku})
+                  </strong>{" "}
+                  and place it into <strong>Gate 1 review</strong> for the
+                  current campaign week{" "}
+                  <strong className="text-foreground">
+                    {currentCampaign?.weekStart}
+                  </strong>
+                  .
+                </p>
+                <ul className="list-disc space-y-1 pl-5 text-xs">
+                  <li>
+                    Uses 1 paid Claude concept generation call (no repeat trend
+                    research).
+                  </li>
+                  <li>
+                    Existing concepts, completed advertisements, and active
+                    production jobs are left untouched.
+                  </li>
+                  <li>
+                    Weekly overstock slots:{" "}
+                    {currentCampaign?.existingOverstockCount ?? 0}/
+                    {currentCampaign?.maxWeeklyOverstockConcepts ?? 3} currently
+                    used.
+                  </li>
+                </ul>
+                {pendingAddTarget && !pendingAddTarget.photoReady ? (
+                  <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                    <strong>Note:</strong> No confirmed active product
+                    photograph is currently available for{" "}
+                    {pendingAddTarget.sku}. You can still draft the concept now,
+                    but production will stay blocked until its photograph is
+                    confirmed and activated in Product Photos.
+                  </p>
+                ) : null}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={addingToCurrent}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={addingToCurrent}
+              onClick={(event) => {
+                event.preventDefault();
+                void confirmAddToCurrentCampaign();
+              }}
+              className="bg-[#CC2B2B] text-white hover:bg-[#b02323]"
+            >
+              {addingToCurrent
+                ? "Generating concept..."
+                : "Confirm & generate concept"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

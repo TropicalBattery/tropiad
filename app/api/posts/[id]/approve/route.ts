@@ -75,6 +75,47 @@ export async function POST(request: Request, { params }: RouteContext) {
         );
       }
 
+      // Block authentic product advertisement production until a confirmed active
+      // product photograph is linked (no fabricated product packaging).
+      if (!controlledWorkspaceUat) {
+        const [{ evaluatePostPhotoReadiness }, { data: companyPhotos }, { data: companyRow }] =
+          await Promise.all([
+            import("@/lib/products/photo-readiness"),
+            admin
+              .from("product_photos")
+              .select(
+                "id, name, sku, suggested_sku, match_status, active, role, photo_url, optimized_url, thumbnail_url"
+              )
+              .eq("company_id", companyId),
+            admin
+              .from("companies")
+              .select("slug")
+              .eq("id", companyId)
+              .maybeSingle(),
+          ]);
+
+        const readiness = evaluatePostPhotoReadiness({
+          post: post as unknown as Parameters<
+            typeof evaluatePostPhotoReadiness
+          >[0]["post"],
+          photos: (companyPhotos ?? []) as unknown as Parameters<
+            typeof evaluatePostPhotoReadiness
+          >[0]["photos"],
+          companySlug: companyRow?.slug ?? "tropical-battery",
+        });
+
+        if (readiness.blocksProduction) {
+          return apiError(
+            `${readiness.label}: ${readiness.message}`,
+            409,
+            {
+              code: "product_photo_not_ready",
+              photoReadiness: readiness,
+            }
+          );
+        }
+      }
+
       const { data: updatedPost, error: updateError } = await admin
         .from("posts")
         .update({

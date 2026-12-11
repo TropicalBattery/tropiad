@@ -10,6 +10,7 @@ import {
   type WorkspaceRun,
 } from "@/lib/content/workspace";
 import { filterVisibleContentRuns } from "@/lib/live-uat/isolation";
+import { loadWorkspacePhotoContext } from "@/lib/products/photo-readiness";
 import { attachLatestVideoJobsToPosts } from "@/lib/production/video-job-state";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
@@ -105,13 +106,6 @@ export async function GET(request: Request, { params }: RouteContext) {
       })
     );
 
-    const photoIds = Array.from(
-      new Set(
-        posts
-          .map((p) => p.featured_product_id)
-          .filter((id): id is string => typeof id === "string" && id.length > 0)
-      )
-    );
     const promoIds = Array.from(
       new Set(
         posts
@@ -120,14 +114,13 @@ export async function GET(request: Request, { params }: RouteContext) {
       )
     );
 
-    const [photosRes, promosRes] = await Promise.all([
-      photoIds.length > 0
-        ? admin
-            .from("product_photos")
-            .select("id, name, sku, photo_url, optimized_url")
-            .eq("company_id", access.companyId)
-            .in("id", photoIds)
-        : Promise.resolve({ data: [] }),
+    const [photoContext, promosRes] = await Promise.all([
+      loadWorkspacePhotoContext({
+        admin: admin as unknown as import("@supabase/supabase-js").SupabaseClient,
+        companyId: access.companyId,
+        companySlug: params.company,
+        posts,
+      }),
       promoIds.length > 0
         ? admin
             .from("promotions")
@@ -137,24 +130,8 @@ export async function GET(request: Request, { params }: RouteContext) {
         : Promise.resolve({ data: [] }),
     ]);
 
-    const productPhotosById: Record<
-      string,
-      { id: string; name: string; sku: string | null; url: string | null }
-    > = {};
-    for (const row of (photosRes.data ?? []) as Array<{
-      id: string;
-      name: string;
-      sku: string | null;
-      photo_url: string | null;
-      optimized_url: string | null;
-    }>) {
-      productPhotosById[row.id] = {
-        id: row.id,
-        name: row.name,
-        sku: row.sku,
-        url: row.optimized_url || row.photo_url || null,
-      };
-    }
+    const { productPhotosById, photoReadinessByPostId, libraryStats } =
+      photoContext;
 
     const promotionsById: Record<
       string,
@@ -189,6 +166,8 @@ export async function GET(request: Request, { params }: RouteContext) {
       posts,
       contentRuns,
       productPhotosById,
+      photoReadinessByPostId,
+      photoLibraryStats: libraryStats,
       promotionsById,
       summary: buildWorkspaceSummary(allPosts, {
         includeArchived,

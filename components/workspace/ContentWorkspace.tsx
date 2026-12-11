@@ -1,6 +1,7 @@
 "use client";
 
-import { Plus, RefreshCw } from "lucide-react";
+import Link from "next/link";
+import { AlertTriangle, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -35,6 +36,10 @@ import {
   type WorkspaceViewMode,
 } from "@/lib/content/workspace";
 import { useCampaignGeneration } from "@/lib/hooks/use-campaign-generation";
+import type {
+  PostPhotoReadiness,
+  WorkspacePhotoLibraryStats,
+} from "@/lib/products/photo-readiness";
 import type { Post } from "@/lib/supabase/types";
 import {
   CONTENT_UX_STATUS_ORDER,
@@ -51,6 +56,7 @@ type ContentWorkspaceProps = {
   initialContentRuns: WorkspaceRun[];
   initialFilters?: Filters;
   initialView?: WorkspaceViewMode;
+  initialSelectedPostId?: string | null;
   demoMode?: boolean;
   /** Approver role: may authorize publication. */
   canAuthorize: boolean;
@@ -60,6 +66,8 @@ type ContentWorkspaceProps = {
   defaultPreferredWeek?: string;
   /** Lightweight display metadata for already-linked product photos & promotions. */
   initialProductPhotosById?: Record<string, WorkspaceProductPhotoSummary>;
+  initialPhotoReadinessByPostId?: Record<string, PostPhotoReadiness>;
+  initialPhotoLibraryStats?: WorkspacePhotoLibraryStats | null;
   initialPromotionsById?: Record<string, WorkspacePromotionSummary>;
   /** Local fixture preview — skip network refresh/poll. */
   previewMode?: boolean;
@@ -144,7 +152,11 @@ function actionRequest(
   }
 }
 
-function filtersToSearch(filters: Filters, view: WorkspaceViewMode): string {
+function filtersToSearch(
+  filters: Filters,
+  view: WorkspaceViewMode,
+  selectedPostId?: string | null
+): string {
   const params = new URLSearchParams();
   if (filters.status !== DEFAULT_WORKSPACE_FILTERS.status) {
     params.set("status", filters.status);
@@ -164,6 +176,9 @@ function filtersToSearch(filters: Filters, view: WorkspaceViewMode): string {
   if (view === "list") {
     params.set("view", "list");
   }
+  if (selectedPostId) {
+    params.set("postId", selectedPostId);
+  }
   return params.toString();
 }
 
@@ -173,11 +188,14 @@ export function ContentWorkspace({
   initialContentRuns,
   initialFilters = DEFAULT_WORKSPACE_FILTERS,
   initialView = "grid",
+  initialSelectedPostId = null,
   demoMode = false,
   canAuthorize,
   capabilities: initialCapabilities = DEFAULT_WORKSPACE_CAPABILITIES,
   defaultPreferredWeek,
   initialProductPhotosById = {},
+  initialPhotoReadinessByPostId = {},
+  initialPhotoLibraryStats = null,
   initialPromotionsById = {},
   previewMode = false,
 }: ContentWorkspaceProps) {
@@ -187,6 +205,11 @@ export function ContentWorkspace({
   const [productPhotosById, setProductPhotosById] = useState<
     Record<string, WorkspaceProductPhotoSummary>
   >(initialProductPhotosById);
+  const [photoReadinessByPostId, setPhotoReadinessByPostId] = useState<
+    Record<string, PostPhotoReadiness>
+  >(initialPhotoReadinessByPostId);
+  const [photoLibraryStats, setPhotoLibraryStats] =
+    useState<WorkspacePhotoLibraryStats | null>(initialPhotoLibraryStats);
   const [promotionsById, setPromotionsById] = useState<
     Record<string, WorkspacePromotionSummary>
   >(initialPromotionsById);
@@ -194,7 +217,9 @@ export function ContentWorkspace({
     useState<WorkspaceCapabilities>(initialCapabilities);
   const [filters, setFilters] = useState<Filters>(initialFilters);
   const [view, setView] = useState<WorkspaceViewMode>(initialView);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    initialSelectedPostId
+  );
   const [openFeedbackOnSelect, setOpenFeedbackOnSelect] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -226,6 +251,8 @@ export function ContentWorkspace({
         contentRuns: WorkspaceRun[];
         capabilities?: WorkspaceCapabilities;
         productPhotosById?: Record<string, WorkspaceProductPhotoSummary>;
+        photoReadinessByPostId?: Record<string, PostPhotoReadiness>;
+        photoLibraryStats?: WorkspacePhotoLibraryStats;
         promotionsById?: Record<string, WorkspacePromotionSummary>;
       }>;
 
@@ -242,6 +269,12 @@ export function ContentWorkspace({
       if (payload.data.productPhotosById) {
         setProductPhotosById(payload.data.productPhotosById);
       }
+      if (payload.data.photoReadinessByPostId) {
+        setPhotoReadinessByPostId(payload.data.photoReadinessByPostId);
+      }
+      if (payload.data.photoLibraryStats) {
+        setPhotoLibraryStats(payload.data.photoLibraryStats);
+      }
       if (payload.data.promotionsById) {
         setPromotionsById(payload.data.promotionsById);
       }
@@ -252,6 +285,52 @@ export function ContentWorkspace({
       setIsRefreshing(false);
     }
   }, [companySlug, previewMode]);
+
+  const handleLinkProductPhoto = useCallback(
+    async (post: Post, productPhotoId?: string) => {
+      setBusyId(post.id);
+      try {
+        const res = await fetch(`/api/posts/${post.id}/link-product-photo`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(productPhotoId ? { photoId: productPhotoId } : {}),
+        });
+        const payload = (await res.json()) as ApiPayload<{
+          post: Post;
+          productPhoto: WorkspaceProductPhotoSummary;
+          message?: string;
+        }>;
+        if (!res.ok || payload.error || !payload.data) {
+          toast.error(payload.error ?? "Failed to link product photograph.");
+          return;
+        }
+        const { post: updatedPost, productPhoto, message } = payload.data;
+        setPosts((prev) =>
+          prev.map((item) => (item.id === updatedPost.id ? updatedPost : item))
+        );
+        if (productPhoto) {
+          setProductPhotosById((prev) => ({
+            ...prev,
+            [productPhoto.id]: productPhoto,
+          }));
+        }
+        setPhotoReadinessByPostId((prev) => {
+          const next = { ...prev };
+          delete next[updatedPost.id];
+          return next;
+        });
+        toast.success(
+          message ??
+            "Product photograph linked without regenerating the concept."
+        );
+      } catch {
+        toast.error("Failed to link product photograph.");
+      } finally {
+        setBusyId(null);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     const onRefresh = () => {
@@ -304,7 +383,7 @@ export function ContentWorkspace({
     },
     onIdeasReady: async () => {
       await refresh();
-      if (defaultPreferredWeek) {
+      if (defaultPreferredWeek && !initialSelectedPostId) {
         setFilters((current) => ({
           ...current,
           week: defaultPreferredWeek,
@@ -401,12 +480,19 @@ export function ContentWorkspace({
     }
   }, [showArchived, refresh]);
 
+  // Sync deep-linked ?postId=... when navigating to the workspace with a target post.
+  useEffect(() => {
+    if (initialSelectedPostId) {
+      setSelectedId(initialSelectedPostId);
+    }
+  }, [initialSelectedPostId]);
+
   // Keep the URL shareable without a server round-trip.
   useEffect(() => {
-    const search = filtersToSearch(filters, view);
+    const search = filtersToSearch(filters, view, selectedId);
     const next = `${window.location.pathname}${search ? `?${search}` : ""}`;
     window.history.replaceState(null, "", next);
-  }, [filters, view]);
+  }, [filters, view, selectedId]);
 
   // Poll while media is being produced.
   const hasInFlightWork = useMemo(
@@ -612,6 +698,47 @@ export function ContentWorkspace({
         onChange={(status) => patchFilters({ status })}
       />
 
+      {photoLibraryStats && photoLibraryStats.activeConfirmedPhotoCount === 0 ? (
+        <div
+          role="status"
+          className="flex flex-col gap-2.5 rounded-xl border border-amber-300/70 bg-amber-50/90 px-4 py-3 text-amber-950 sm:flex-row sm:items-center sm:justify-between dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-100"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle
+              className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+              aria-hidden
+            />
+            <div className="space-y-0.5 text-sm">
+              <p className="font-medium">
+                No confirmed active product photographs are available for campaign generation.
+              </p>
+              <p className="text-xs text-amber-900/85 dark:text-amber-200/85">
+                {photoLibraryStats.confirmedInactivePhotoCount > 0
+                  ? `${photoLibraryStats.confirmedInactivePhotoCount} confirmed inactive`
+                  : "0 confirmed active"}
+                {photoLibraryStats.awaitingConfirmationPhotoCount > 0
+                  ? ` · ${photoLibraryStats.awaitingConfirmationPhotoCount} awaiting SKU confirmation`
+                  : ""}
+                {photoLibraryStats.unmatchedPhotoCount > 0
+                  ? ` · ${photoLibraryStats.unmatchedPhotoCount} unmatched`
+                  : ""}
+                . Confirm and activate product photographs so regular weekly campaigns and overstock ads can feature authentic products.
+              </p>
+            </div>
+          </div>
+          <Button
+            asChild
+            size="sm"
+            variant="outline"
+            className="shrink-0 border-amber-400/70 bg-white/80 text-amber-950 hover:bg-white dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-100"
+          >
+            <Link href={`/dashboard/${companySlug}/overstock?tab=photos`}>
+              Review Product Photos
+            </Link>
+          </Button>
+        </div>
+      ) : null}
+
       {showCampaignBanner && campaignProgress ? (
         <CampaignProgressPanel
           progress={campaignProgress}
@@ -743,6 +870,9 @@ export function ContentWorkspace({
                                 ? (productPhotosById[post.featured_product_id] ?? null)
                                 : null
                             }
+                            photoReadiness={
+                              photoReadinessByPostId[post.id] ?? null
+                            }
                             promotion={
                               promoId ? (promotionsById[promoId] ?? null) : null
                             }
@@ -753,6 +883,9 @@ export function ContentWorkspace({
                             }}
                             onAction={(item, action) =>
                               void handleAction(item, action)
+                            }
+                            onLinkPhoto={(item, photoId) =>
+                              void handleLinkProductPhoto(item, photoId)
                             }
                           />
                         </li>
@@ -777,6 +910,9 @@ export function ContentWorkspace({
                                 ? (productPhotosById[post.featured_product_id] ?? null)
                                 : null
                             }
+                            photoReadiness={
+                              photoReadinessByPostId[post.id] ?? null
+                            }
                             promotion={
                               promoId ? (promotionsById[promoId] ?? null) : null
                             }
@@ -787,6 +923,9 @@ export function ContentWorkspace({
                             }}
                             onAction={(item, action) =>
                               void handleAction(item, action)
+                            }
+                            onLinkPhoto={(item, photoId) =>
+                              void handleLinkProductPhoto(item, photoId)
                             }
                           />
                         </li>
@@ -809,6 +948,9 @@ export function ContentWorkspace({
             ? (productPhotosById[selectedPost.featured_product_id] ?? null)
             : null
         }
+        photoReadiness={
+          selectedPost ? (photoReadinessByPostId[selectedPost.id] ?? null) : null
+        }
         promotion={(() => {
           const promoId = (
             selectedPost as (Post & { promotion_id?: string | null }) | null
@@ -826,6 +968,7 @@ export function ContentWorkspace({
           }
         }}
         onAction={handleAction}
+        onLinkPhoto={handleLinkProductPhoto}
       />
     </div>
   );

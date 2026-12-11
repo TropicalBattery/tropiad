@@ -680,26 +680,76 @@ async function getProductLibraryContext(companyId: string): Promise<string> {
   const { sanitizeConfirmedPhotoDescription } = await import(
     "@/lib/products/match-inventory"
   );
+
+  // Inspect recently featured SKUs (last 28 days) so ideation diversifies
+  // authentic products across weekly campaigns instead of repeating one SKU.
+  const fourWeeksAgo = new Date(
+    Date.now() - 28 * 24 * 60 * 60 * 1000
+  ).toISOString();
+  const { data: recentPosts } = await supabase
+    .from("posts")
+    .select("featured_product_id, overstock_sku")
+    .eq("company_id", companyId)
+    .gte("created_at", fourWeeksAgo)
+    .limit(100);
+
+  const photoSkuById = new Map(
+    photos
+      .filter((p) => p.sku)
+      .map((p) => [p.id, p.sku!.trim().toUpperCase()] as const)
+  );
+  const recentSkus = new Set<string>();
+  for (const rp of (recentPosts ?? []) as Array<{
+    featured_product_id: string | null;
+    overstock_sku?: string | null;
+  }>) {
+    if (rp.overstock_sku && rp.overstock_sku.trim()) {
+      recentSkus.add(rp.overstock_sku.trim().toUpperCase());
+    }
+    if (rp.featured_product_id) {
+      const s = photoSkuById.get(rp.featured_product_id);
+      if (s) recentSkus.add(s);
+    }
+  }
+
+  const uniqueSkus = Array.from(
+    new Set(
+      photos
+        .map((p) => p.sku?.trim().toUpperCase())
+        .filter((s): s is string => Boolean(s))
+    )
+  );
+  const targetRegularProductCount = uniqueSkus.length >= 2 ? 2 : 1;
+
   const lines = photos.map((photo) => {
     const skuPart = photo.sku ? `SKU ${photo.sku}` : "SKU unknown";
     const rolePart = photo.role === "primary" ? " [primary]" : "";
+    const recentTag =
+      photo.sku && recentSkus.has(photo.sku.trim().toUpperCase())
+        ? " [recently featured — prefer other SKUs first]"
+        : "";
     const cleanDesc = sanitizeConfirmedPhotoDescription(photo.description);
     const desc = cleanDesc ? `: ${cleanDesc}` : "";
-    return `- ${skuPart} | "${photo.name}" [CONFIRMED PHOTOGRAPH]${rolePart}${desc}`;
+    return `- ${skuPart} | "${photo.name}" [CONFIRMED PHOTOGRAPH]${rolePart}${recentTag}${desc}`;
   });
+
+  const diversificationNote =
+    recentSkus.size > 0
+      ? `\nDiversification: Prefer confirmed SKUs NOT tagged [recently featured] so campaigns rotate across the product catalogue rather than repeating the same SKU.`
+      : "";
 
   return `
 
-Available confirmed product photographs (authoritative inventory-linked references):
+Available confirmed active product photographs (authoritative inventory-linked references):
 ${lines.join("\n")}
 
-When writing an image-based concept where one of these specific products should be the hero of the shot, end the concept with ONE of:
-FEATURE_PRODUCT: SKU [exact sku]
-FEATURE_PRODUCT: [exact product name]
-
-Prefer SKU when available. This tells the image generator to use the client's actual product photo as a visual reference. Do not invent SKUs. Do not reference unmatched or ambiguous catalogue items.
-
-Only add FEATURE_PRODUCT when the concept is specifically about showcasing that product. Do not add it for lifestyle, atmosphere, behind-the-scenes, or general brand concepts. Add it for roughly 30-40% of image concepts when a product library exists.`;
+Authentic product marketing requirements for the 7 regular weekly concepts (independent of overstock and special promotions):
+- Target AT LEAST ${targetRegularProductCount} of the 7 regular weekly concepts as authentic product-focused Image advertisements featuring distinct confirmed SKUs from the list above.
+- For each authentic product-focused concept: set content_type to "Image", set creative_brief.production_mode to "protected_product", set creative_brief.featured_product_sku to the exact SKU, and end the concept with:
+  FEATURE_PRODUCT: SKU [exact sku]
+- Do NOT fabricate product photographs, specifications, warranty terms, prices, discounts, or branch availability.
+- Do NOT invent SKUs or reference unmatched/ambiguous/inactive items not in the list above.
+- Do NOT add FEATURE_PRODUCT to lifestyle, atmosphere, educational, or general brand concepts.${diversificationNote}`;
 }
 
 const VOICE_OVER_INSTRUCTIONS = `
@@ -1335,18 +1385,34 @@ export async function generateConcepts(
           ? (slot?.sourceRecommendationId ?? sourceRecommendationId)
           : null;
 
-      const conceptWithWarning = resolveWarning
-        ? `${cleanConcept}\n\n${resolveWarning}`
-        : cleanConcept;
-
       if (resolveWarning) {
         console.warn(
           `[ideation] product resolve warning for concept ${index + 1}: ${resolveWarning}`
         );
       }
 
-      const brief: CreativeBrief | null = item.creative_brief;
-      let conceptFinal = conceptWithWarning;
+      // Never append raw technical [PRODUCT_RESOLVE_WARNING: ...] markers to
+      // customer-facing concept copy; readiness is surfaced via structured UI
+      // checks and Gate 1 / visual production enforcement.
+      let brief: CreativeBrief | null = item.creative_brief;
+      if (!featuredProductId && brief) {
+        // Prevent mismatch: never persist `protected_product` without a linked
+        // confirmed active photograph, while preserving featured_product_sku
+        // so the operator can link the photo later without regenerating ideas.
+        const preservedSku =
+          slotSku ?? brief.featured_product_sku ?? referencedSku ?? undefined;
+        brief = {
+          ...brief,
+          ...(preservedSku ? { featured_product_sku: preservedSku } : {}),
+          ...(brief.production_mode === "protected_product"
+            ? { production_mode: undefined }
+            : {}),
+        };
+      } else if (featuredProductId && brief && slotSku && !brief.featured_product_sku) {
+        brief = { ...brief, featured_product_sku: slotSku };
+      }
+
+      let conceptFinal = cleanConcept;
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const controlled = require("@/lib/phase3-uat/controlled") as {
@@ -1362,6 +1428,10 @@ export async function generateConcepts(
       } catch {
         // ignore
       }
+      const resolvedProductionMode =
+        brief?.production_mode === "protected_product" && !featuredProductId
+          ? null
+          : (brief?.production_mode ?? null);
       return {
         company_id: companyId,
         run_id: runId,
@@ -1394,7 +1464,7 @@ export async function generateConcepts(
         ...(brief
           ? {
               creative_brief: brief,
-              production_mode: brief.production_mode ?? null,
+              production_mode: resolvedProductionMode,
               creative_style: brief.creative_style ?? null,
               aspect_ratio: brief.aspect_ratio ?? null,
             }
@@ -1402,6 +1472,231 @@ export async function generateConcepts(
       };
     })
   );
+
+  // Application-level authentic product marketing enforcement (independent of
+  // overstock/promotions): when confirmed active product photos are available,
+  // verify that the 7 regular weekly concepts include at least min(2, eligible)
+  // distinct authentic product-focused Image ads. Never relies solely on prompt text.
+  const {
+    AuthenticProductMixValidationError,
+    pickRegularSlotsForProductReplacement,
+    selectEligibleAuthenticProductCandidates,
+    validateRegularAuthenticProductMix,
+  } = await import("@/lib/products/authentic-product-enforcement");
+
+  const { data: confirmedActivePhotos } = await supabase
+    .from("product_photos")
+    .select("id, name, description, sku, role, active, match_status")
+    .eq("company_id", companyId)
+    .eq("active", true)
+    .eq("match_status", "confirmed")
+    .not("sku", "is", null);
+
+  const activePhotoList = (confirmedActivePhotos ?? []) as Array<{
+    id: string;
+    name: string;
+    description: string | null;
+    sku: string | null;
+    role: string | null;
+    active: boolean;
+    match_status: string;
+  }>;
+
+  if (activePhotoList.length > 0) {
+    const fourWeeksAgo = new Date(
+      Date.now() - 28 * 24 * 60 * 60 * 1000
+    ).toISOString();
+    const { data: recentPostsForMix } = await supabase
+      .from("posts")
+      .select("featured_product_id, overstock_sku")
+      .eq("company_id", companyId)
+      .gte("created_at", fourWeeksAgo)
+      .limit(100);
+
+    const confirmedActivePhotoSkuById = new Map<string, string>();
+    for (const p of activePhotoList) {
+      if (p.sku && p.sku.trim()) {
+        confirmedActivePhotoSkuById.set(p.id, p.sku.trim().toUpperCase());
+      }
+    }
+
+    const recentSkusForMix = new Set<string>();
+    for (const rp of (recentPostsForMix ?? []) as Array<{
+      featured_product_id: string | null;
+      overstock_sku?: string | null;
+    }>) {
+      if (rp.overstock_sku && rp.overstock_sku.trim()) {
+        recentSkusForMix.add(rp.overstock_sku.trim().toUpperCase());
+      }
+      if (rp.featured_product_id) {
+        const s = confirmedActivePhotoSkuById.get(rp.featured_product_id);
+        if (s) recentSkusForMix.add(s);
+      }
+    }
+
+    const overstockSkuExclusions = new Set(
+      (overstock?.skus ?? []).map((s) => s.trim().toUpperCase())
+    );
+    const eligibleCandidates = selectEligibleAuthenticProductCandidates({
+      photos: activePhotoList,
+      recentSkus: recentSkusForMix,
+      excludeSkus: overstockSkuExclusions,
+    });
+
+    const regularLimit = Math.min(7, overstockExtraStartIndex);
+    const toValidationRows = () =>
+      postsToInsert.slice(0, regularLimit).map((row, index) => ({
+        index,
+        content_type: String(row.content_type ?? "Image"),
+        content_category: String(row.content_category ?? "promotional"),
+        featured_product_id: (row.featured_product_id as string | null) ?? null,
+        production_mode:
+          (row as { production_mode?: string | null }).production_mode ?? null,
+        creative_brief:
+          ((row as { creative_brief?: unknown }).creative_brief as
+            | {
+                production_mode?: string | null;
+                featured_product_sku?: string | null;
+              }
+            | null
+            | undefined) ?? null,
+      }));
+
+    let mixValidation = validateRegularAuthenticProductMix({
+      regularPosts: toValidationRows(),
+      eligibleCandidates,
+      confirmedActivePhotoSkuById,
+    });
+
+    if (!mixValidation.ok && mixValidation.suggestedNextCandidates.length > 0) {
+      console.warn(
+        `[ideation] Regular authentic product mix below target (${mixValidation.actualCount}/${mixValidation.targetCount}); running targeted corrective pass for ${mixValidation.suggestedNextCandidates.map((c) => c.sku).join(", ")}.`
+      );
+      const replaceIndices = pickRegularSlotsForProductReplacement({
+        regularPosts: toValidationRows(),
+        validProductIndices: mixValidation.validIndices,
+        count: mixValidation.suggestedNextCandidates.length,
+      });
+
+      const targetLines = mixValidation.suggestedNextCandidates
+        .map(
+          (c, i) =>
+            `${i + 1}. SKU ${c.sku} — ${c.name}${c.description ? ` (${c.description.slice(0, 140)})` : ""}`
+        )
+        .join("\n");
+
+      const repairResponse = await getAnthropicClient().messages.create({
+        model: CLAUDE_MODEL,
+        max_tokens: 2400,
+        system: [
+          buildConceptsSystemPrompt(brand),
+          `\nAudience demographic context:\n${demographicContext}`,
+          promotionsContext,
+          productLibraryContext,
+          `\nCorrective product-concept instructions:
+- Generate EXACTLY ${mixValidation.suggestedNextCandidates.length} authentic product-focused Image concept(s) for the exact confirmed SKU(s) listed below.
+- For each concept: set content_type to "Image", set creative_brief.production_mode to "protected_product", set creative_brief.featured_product_sku to the exact SKU, and end concept with FEATURE_PRODUCT: SKU <EXACT_SKU>.
+- Never fabricate specifications, prices, or availability.`,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        tools: [SUBMIT_CAMPAIGN_CONCEPTS_TOOL],
+        tool_choice: {
+          type: "tool",
+          name: SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME,
+        },
+        messages: [
+          {
+            role: "user",
+            content: `Weekly trend brief:\n${renderTrendBriefBullets(trendBrief)}\n\nRequired confirmed product SKU(s) to spotlight (1 concept per SKU):\n${targetLines}`,
+          },
+        ],
+      });
+
+      if (repairResponse.usage) {
+        await logCostEvent({
+          companyId,
+          runId,
+          provider: "claude",
+          model: CLAUDE_MODEL,
+          stepName: "ideation_product_mix_enforcement",
+          estimatedCostUsd: estimateClaudeCost(
+            repairResponse.usage.input_tokens,
+            repairResponse.usage.output_tokens
+          ),
+        });
+      }
+
+      const repairToolInput = getAnthropicToolInput(
+        repairResponse.content as Array<{
+          type: string;
+          name?: string;
+          input?: unknown;
+        }>,
+        SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME
+      );
+      const repairItems =
+        repairToolInput &&
+        typeof repairToolInput === "object" &&
+        Array.isArray((repairToolInput as { concepts?: unknown }).concepts)
+          ? ((repairToolInput as { concepts: RawConceptResult[] }).concepts)
+          : [];
+
+      for (let i = 0; i < replaceIndices.length; i += 1) {
+        const slotIdx = replaceIndices[i];
+        const candidate = mixValidation.suggestedNextCandidates[i];
+        const rawRepair = repairItems[i];
+        if (!candidate || !rawRepair) continue;
+
+        const { cleanConcept } = parseConceptForInsert(rawRepair.concept.trim());
+        const repairBrief: CreativeBrief = {
+          ...(parseCreativeBrief(rawRepair.creative_brief) ?? {
+            production_mode: "protected_product",
+            creative_style: "premium_studio",
+            aspect_ratio: "4:5",
+            headline: candidate.name,
+            supporting_text: "",
+            cta_text: "Shop Now",
+            visual_direction: `Authentic product showcase featuring ${candidate.name} (SKU ${candidate.sku}).`,
+            featured_product_sku: candidate.sku,
+          }),
+          production_mode: "protected_product",
+          featured_product_sku: candidate.sku,
+        };
+
+        const existingRow = postsToInsert[slotIdx];
+        postsToInsert[slotIdx] = {
+          ...existingRow,
+          platform: normalizePlatform(rawRepair.platform),
+          content_type: "Image",
+          content_category: normalizeContentCategory(
+            rawRepair.content_category,
+            slotIdx
+          ),
+          concept: cleanConcept,
+          featured_product_id: candidate.photoId,
+          voice_over_script: null,
+          suggested_time_tag: normalizeSuggestedTimeTag(
+            rawRepair.suggested_time_tag
+          ),
+          creative_brief: repairBrief,
+          production_mode: "protected_product",
+          creative_style: repairBrief.creative_style ?? "premium_studio",
+          aspect_ratio: repairBrief.aspect_ratio ?? "4:5",
+        };
+      }
+
+      mixValidation = validateRegularAuthenticProductMix({
+        regularPosts: toValidationRows(),
+        eligibleCandidates,
+        confirmedActivePhotoSkuById,
+      });
+    }
+
+    if (!mixValidation.ok) {
+      throw new AuthenticProductMixValidationError(mixValidation);
+    }
+  }
 
   // Primary path: single-transaction atomic persistence + DB-level claim-token verification
   // + selection consumption (eliminates TOCTOU race between token check and insert).
@@ -1498,4 +1793,227 @@ export async function generateConcepts(
       concept: cleanConcept,
     };
   });
+}
+
+/**
+ * Generate a single additional overstock concept for an ALREADY-GENERATED
+ * active campaign run — reusing its persisted trend_brief, brand config,
+ * coordinated promotions, and product library without touching existing
+ * concepts, repeating trend research, or disrupting active production jobs.
+ */
+export async function generateSingleOverstockConceptForRun(params: {
+  companyId: string;
+  runId: string;
+  weekStart: string;
+  trendBrief: TrendBrief;
+  slot: OverstockSlotInput;
+  existingConceptSummaries: string[];
+}): Promise<{
+  postRow: Record<string, unknown>;
+  featuredProductId: string | null;
+  hasConfirmedPhoto: boolean;
+}> {
+  const {
+    companyId,
+    runId,
+    weekStart,
+    trendBrief,
+    slot,
+    existingConceptSummaries,
+  } = params;
+
+  const brand = await fetchBrandConfig(companyId);
+  const {
+    buildCoordinatedPromotionsPromptSection,
+    coordinatePromotionsWithOverstock,
+  } = await import("@/lib/promotions/coordination");
+  const { loadCompanyPromotions } = await import("@/lib/promotions/server");
+  const isUatScope = weekStart >= "2099-01-01";
+  const companyPromotions = await loadCompanyPromotions(companyId, {
+    includeUat: isUatScope,
+  });
+  const promoCoordination = coordinatePromotionsWithOverstock({
+    promotions: companyPromotions,
+    overstockSkus: [slot.sku],
+    referenceDateIso: weekStart,
+    allowLegacyActive: true,
+  });
+  const coordinatedSummaryBySku: Record<string, string> = {};
+  for (const [skuKey, coord] of Object.entries(
+    promoCoordination.coordinatedBySku
+  )) {
+    coordinatedSummaryBySku[skuKey] = coord.summary;
+  }
+
+  const promotionsContext = buildCoordinatedPromotionsPromptSection({
+    generalPromotions: promoCoordination.generalPromotions,
+    otherProductPromotions: promoCoordination.otherProductPromotions,
+    coordinatedOverstockPromos: Object.values(promoCoordination.coordinatedBySku),
+  });
+  const productLibraryContext = await getProductLibraryContext(companyId);
+  const profile = parseVisualAudienceProfile(brand.visual_audience_profile);
+  const demographicContext = buildIdeationDemographicContext(profile);
+
+  const label = slot.productName
+    ? `${slot.productName} (SKU ${slot.sku})`
+    : `SKU ${slot.sku}`;
+  const promo = coordinatedSummaryBySku[slot.sku.trim().toUpperCase()];
+  const strategyBlock = slot.strategy
+    ? `\nStrategy:\n- Angle: ${slot.strategy.campaign_angle}\n- Audience: ${slot.strategy.target_audience}\n- Customer need: ${slot.strategy.customer_problem}\n- Narrative: ${slot.strategy.narrative}`
+    : "";
+  const promoBlock = promo
+    ? `\nCoordinated Approved Promotion (combine into this single concept): ${promo}`
+    : "";
+
+  const systemPrompt = [
+    buildConceptsSystemPrompt(brand),
+    `\nAudience demographic context:\n${demographicContext}`,
+    promotionsContext,
+    productLibraryContext,
+    `\nSingle-concept addition instructions:
+- Generate EXACTLY 1 additional inventory-driven product concept for ${label} to join the existing campaign for week ${weekStart}.${strategyBlock}${promoBlock}
+- Communicate WHY the customer should buy the product — NEVER announce "excess inventory" or "overstock clearance" unless an approved promotion explicitly states it.
+- NEVER disclose stock quantities, valuation, landed cost, invented discounts, invented prices, or unverified branch availability.
+- If SKU ${slot.sku} appears in the confirmed active product library above, use content_type "Image", set creative_brief.production_mode to "protected_product", set creative_brief.featured_product_sku to "${slot.sku}", and end the concept with: FEATURE_PRODUCT: SKU ${slot.sku}.
+- If SKU ${slot.sku} is NOT in the confirmed active product library above, set content_type to "Image", set creative_brief.featured_product_sku to "${slot.sku}", and do NOT fabricate packaging imagery.
+- Submit exactly 1 item in the submit_campaign_concepts tool array.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const existingBlock =
+    existingConceptSummaries.length > 0
+      ? `\nExisting concepts already in this week's campaign (complement them; do not duplicate angles):\n${existingConceptSummaries
+          .slice(0, 12)
+          .map((s, i) => `${i + 1}. ${s}`)
+          .join("\n")}`
+      : "";
+
+  const userPrompt = [
+    "Existing campaign trend brief for this week:",
+    renderTrendBriefBullets(trendBrief),
+    existingBlock,
+    `\nGenerate exactly 1 additional on-brand concept spotlighting ${label} via the submit_campaign_concepts tool.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const anthropic = getAnthropicClient();
+  const response = await anthropic.messages.create({
+    model: CLAUDE_MODEL,
+    max_tokens: 1800,
+    system: systemPrompt,
+    tools: [SUBMIT_CAMPAIGN_CONCEPTS_TOOL],
+    tool_choice: {
+      type: "tool",
+      name: SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME,
+    },
+    messages: [{ role: "user", content: userPrompt }],
+  });
+
+  if (response.usage) {
+    const estimatedCostUsd = estimateClaudeCost(
+      response.usage.input_tokens,
+      response.usage.output_tokens
+    );
+    await logCostEvent({
+      companyId,
+      runId,
+      provider: "claude",
+      model: CLAUDE_MODEL,
+      stepName: "overstock_add_to_campaign",
+      estimatedCostUsd,
+    });
+  }
+
+  const toolInput = getAnthropicToolInput(
+    response.content as Array<{
+      type: string;
+      name?: string;
+      input?: unknown;
+    }>,
+    SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME
+  );
+  const items =
+    toolInput &&
+    typeof toolInput === "object" &&
+    Array.isArray((toolInput as { concepts?: unknown }).concepts)
+      ? ((toolInput as { concepts: RawConceptResult[] }).concepts)
+      : [];
+
+  if (items.length === 0) {
+    throw new Error("Claude did not return a valid concept for the overstock addition.");
+  }
+
+  const raw = items[0];
+  const { cleanConcept, featuredProductRef } = parseConceptForInsert(
+    raw.concept.trim()
+  );
+  const { id: featuredProductId } = await resolveFeaturedProductId(
+    companyId,
+    featuredProductRef ?? `SKU ${slot.sku}`,
+    { preferredSkus: [slot.sku], isOverstockExtra: true }
+  );
+
+  const coordinatedPromo =
+    promoCoordination.coordinatedBySku[slot.sku.trim().toUpperCase()]
+      ?.promotion ?? null;
+
+  let brief: CreativeBrief | null = parseCreativeBrief(raw.creative_brief);
+  if (brief) {
+    brief = {
+      ...brief,
+      featured_product_sku: slot.sku,
+      ...(featuredProductId
+        ? { production_mode: "protected_product" }
+        : brief.production_mode === "protected_product"
+          ? { production_mode: undefined }
+          : {}),
+    };
+  }
+
+  const postRow: Record<string, unknown> = {
+    company_id: companyId,
+    run_id: runId,
+    platform: normalizePlatform(raw.platform),
+    content_type: "Image",
+    content_category: normalizeContentCategory(raw.content_category, 0),
+    concept: cleanConcept,
+    featured_product_id: featuredProductId,
+    voice_over_script: null,
+    suggested_time_tag: normalizeSuggestedTimeTag(raw.suggested_time_tag),
+    gate1_status: "pending",
+    gate2_status: "pending",
+    pipeline_stage: "ideation",
+    hashtags: [] as string[],
+    overstock_recommendation_id: slot.sourceRecommendationId,
+    overstock_selection_id: slot.selectionId || null,
+    overstock_sku: slot.sku,
+    overstock_slot_index: slot.slotIndex ?? 0,
+    overstock_inventory_snapshot: (slot.inventorySnapshot ?? null) as Json | null,
+    overstock_strategy: (slot.strategy ?? null) as Json | null,
+    promotion_id: slot.promotionId ?? coordinatedPromo?.id ?? null,
+    advertised_price:
+      coordinatedPromo?.approved_selling_price != null
+        ? Number(coordinatedPromo.approved_selling_price)
+        : null,
+    ...(brief
+      ? {
+          creative_brief: brief,
+          production_mode: featuredProductId
+            ? "protected_product"
+            : (brief.production_mode ?? null),
+          creative_style: brief.creative_style ?? null,
+          aspect_ratio: brief.aspect_ratio ?? null,
+        }
+      : {
+          production_mode: featuredProductId ? "protected_product" : null,
+        }),
+  };
+
+  return {
+    postRow,
+    featuredProductId,
+    hasConfirmedPhoto: Boolean(featuredProductId),
+  };
 }

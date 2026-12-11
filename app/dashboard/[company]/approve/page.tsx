@@ -14,6 +14,7 @@ import {
   isPhase3ControlledUatEnabled,
 } from "@/lib/phase3-uat/controlled";
 import { filterVisibleContentRuns } from "@/lib/live-uat/isolation";
+import { loadWorkspacePhotoContext } from "@/lib/products/photo-readiness";
 import { attachLatestVideoJobsToPosts } from "@/lib/production/video-job-state";
 import { getJamaicaWeekStartIso } from "@/lib/utils/dashboard";
 import { getCompanyPageContext } from "@/lib/data/company-page";
@@ -30,6 +31,7 @@ type PageProps = {
     week?: string;
     includeArchived?: string;
     view?: string;
+    postId?: string;
     /** Legacy approval-queue params, kept so old links still land sensibly. */
     run?: string;
     tab?: string;
@@ -117,13 +119,39 @@ export default async function ClientApprovePage({
     );
   }
 
-  const includeArchived =
-    filters.includeArchived || filters.status === "archived";
   const rawPosts = (postsResult.data ?? []) as Post[];
   const enrichedPosts = await attachLatestVideoJobsToPosts(
     admin as unknown as import("@supabase/supabase-js").SupabaseClient,
     rawPosts
   );
+
+  // If deep-linked via ?postId=..., guarantee the target post is included even if
+  // published, rejected, or archived, and align week filter when week wasn't specified.
+  const deepLinkedPost = searchParams.postId
+    ? enrichedPosts.find((p) => p.id === searchParams.postId) ?? null
+    : null;
+  if (deepLinkedPost && !searchParams.week && deepLinkedPost.run_id) {
+    const deepLinkedRun = contentRuns.find((r) => r.id === deepLinkedPost.run_id);
+    if (deepLinkedRun) {
+      filters.week = deepLinkedRun.week_start;
+    }
+  }
+  const deepLinkNeedsArchived = Boolean(
+    deepLinkedPost &&
+      (deepLinkedPost.published_at ||
+        deepLinkedPost.archived_at ||
+        deepLinkedPost.gate1_status === "rejected" ||
+        deepLinkedPost.gate2_status === "rejected" ||
+        deepLinkedPost.pipeline_stage === "rejected")
+  );
+  if (deepLinkNeedsArchived) {
+    filters.includeArchived = true;
+  }
+
+  const includeArchived =
+    filters.includeArchived ||
+    filters.status === "archived" ||
+    deepLinkNeedsArchived;
   const posts = sortWorkspacePosts(
     selectWorkspaceBaseline(enrichedPosts, {
       includeArchived,
@@ -131,14 +159,7 @@ export default async function ClientApprovePage({
     })
   );
 
-  // Lightweight read-only display metadata for already-linked product photos & promotions
-  const photoIds = Array.from(
-    new Set(
-      posts
-        .map((p) => p.featured_product_id)
-        .filter((id): id is string => typeof id === "string" && id.length > 0)
-    )
-  );
+  // Read-only display metadata + photo readiness for Content Workspace
   const promoIds = Array.from(
     new Set(
       posts
@@ -147,14 +168,13 @@ export default async function ClientApprovePage({
     )
   );
 
-  const [photosRes, promosRes] = await Promise.all([
-    photoIds.length > 0
-      ? admin
-          .from("product_photos")
-          .select("id, name, sku, photo_url, optimized_url")
-          .eq("company_id", company.id)
-          .in("id", photoIds)
-      : Promise.resolve({ data: [] }),
+  const [photoContext, promosRes] = await Promise.all([
+    loadWorkspacePhotoContext({
+      admin: admin as unknown as import("@supabase/supabase-js").SupabaseClient,
+      companyId: company.id,
+      companySlug: company.slug,
+      posts,
+    }),
     promoIds.length > 0
       ? admin
           .from("promotions")
@@ -164,24 +184,8 @@ export default async function ClientApprovePage({
       : Promise.resolve({ data: [] }),
   ]);
 
-  const productPhotosById: Record<
-    string,
-    { id: string; name: string; sku: string | null; url: string | null }
-  > = {};
-  for (const row of (photosRes.data ?? []) as Array<{
-    id: string;
-    name: string;
-    sku: string | null;
-    photo_url: string | null;
-    optimized_url: string | null;
-  }>) {
-    productPhotosById[row.id] = {
-      id: row.id,
-      name: row.name,
-      sku: row.sku,
-      url: row.optimized_url || row.photo_url || null,
-    };
-  }
+  const { productPhotosById, photoReadinessByPostId, libraryStats } =
+    photoContext;
 
   const promotionsById: Record<
     string,
@@ -225,11 +229,14 @@ export default async function ClientApprovePage({
         initialContentRuns={contentRuns}
         initialFilters={filters}
         initialView={searchParams.view === "list" ? "list" : "grid"}
+        initialSelectedPostId={searchParams.postId ?? null}
         demoMode={process.env.TROPIAD_DEMO_MODE === "true"}
         canAuthorize={hasPermission(sessionUser, "publication.authorize")}
         capabilities={capabilities}
         defaultPreferredWeek={defaultPreferredWeek}
         initialProductPhotosById={productPhotosById}
+        initialPhotoReadinessByPostId={photoReadinessByPostId}
+        initialPhotoLibraryStats={libraryStats}
         initialPromotionsById={promotionsById}
       />
     </ClientLayout>

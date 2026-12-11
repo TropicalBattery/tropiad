@@ -1,4 +1,5 @@
 import { isLiveUatConcept } from "@/lib/live-uat/isolation";
+import { stripTechnicalResolveWarnings } from "@/lib/products/photo-readiness";
 import type { Post } from "@/lib/supabase/types";
 
 const NOISE_LINE =
@@ -22,7 +23,7 @@ export function deriveCampaignTitle(
     return `Untitled ${type.toLowerCase()}`;
   }
 
-  let text = raw;
+  let text = stripTechnicalResolveWarnings(raw);
   if (isLiveUatConcept(text)) {
     text = text.replace(/__PHASE2[34]_[A-Z0-9_]+__/g, " ").trim();
   }

@@ -7,6 +7,7 @@ import {
 } from "@/components/client/ClientOverstockView";
 import { canAccessOperatorTools } from "@/lib/auth/roles";
 import { getCompanyPageContext } from "@/lib/data/company-page";
+import { filterVisibleContentRuns } from "@/lib/live-uat/isolation";
 import { loadOverstockPolicyConfig } from "@/lib/overstock/config";
 import {
   buildOverstockPerformanceReport,
@@ -23,8 +24,14 @@ import {
   isInventorySyncStale,
   type MarketingReadinessResult,
 } from "@/lib/overstock/readiness";
+import {
+  buildOverstockCampaignTracker,
+  type TrackerPostInput,
+  type TrackerSelectionInput,
+} from "@/lib/overstock/tracker";
 import { getLastInventorySyncTimestamp } from "@/lib/overstock/validation";
 import { enrichPhotosWithLiveOverstock } from "@/lib/products/overstock-review";
+import type { MinimalPhotoRecord } from "@/lib/products/photo-readiness";
 import { coordinatePromotionsWithOverstock } from "@/lib/promotions/coordination";
 import { loadCompanyPromotions } from "@/lib/promotions/server";
 import {
@@ -40,6 +47,7 @@ import type { ProductPhoto } from "@/lib/supabase/types";
 
 type PageProps = {
   params: { company: string };
+  searchParams?: { tab?: string };
 };
 
 export const dynamic = "force-dynamic";
@@ -59,7 +67,10 @@ const EMPTY_PERFORMANCE_REPORT: OverstockPerformanceReport = {
   rows: [],
 };
 
-export default async function ClientOverstockPage({ params }: PageProps) {
+export default async function ClientOverstockPage({
+  params,
+  searchParams,
+}: PageProps) {
   const { sessionUser, company, pendingApprovalCount } =
     await getCompanyPageContext(params.company);
 
@@ -102,33 +113,42 @@ export default async function ClientOverstockPage({ params }: PageProps) {
   }
 
   const [
-    contentRunRes,
+    recentRunsRes,
     allQueuedSelections,
-    inactiveSelectionsRes,
+    lifecycleSelectionsRes,
     lastSyncAt,
     policy,
     promotions,
     photosRes,
-    activeOverstockPostsRes,
+    overstockPostsRes,
     performanceReport,
   ] = await Promise.all([
     admin
       .from("content_runs")
-      .select("*")
+      .select("id, week_start, status, trend_brief")
       .eq("company_id", company.id)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
+      .order("week_start", { ascending: false })
+      .limit(20),
     listQueuedOverstockSelections(company.id, {
       includeUat: false,
     }).catch(() => [] as QueueSelectionRecord[]),
     admin
       .from("overstock_selections")
-      .select("id, skus, status, created_at")
+      .select(
+        "id, skus, post_count, status, source_type, priority, opportunity_score, source_recommendation_id, claimed_by_run_id, consumed_by_run_id, inventory_snapshot, created_at, created_by_email"
+      )
       .eq("company_id", company.id)
-      .in("status", ["cancelled", "expired", "disqualified", "superseded"])
+      .in("status", [
+        "queued",
+        "claimed",
+        "consumed",
+        "cancelled",
+        "expired",
+        "disqualified",
+        "superseded",
+      ])
       .order("created_at", { ascending: false })
-      .limit(20),
+      .limit(60),
     getLastInventorySyncTimestamp().catch(() => null),
     loadOverstockPolicyConfig(),
     loadCompanyPromotions(company.id).catch(() => []),
@@ -136,18 +156,34 @@ export default async function ClientOverstockPage({ params }: PageProps) {
     admin
       .from("posts")
       .select(
-        "id, run_id, concept, pipeline_stage, gate1_status, gate2_status, overstock_recommendation_id, overstock_sku, offer_validation_status, offer_validation_reason, published_at, archived_at"
+        "id, run_id, concept, pipeline_stage, gate1_status, gate2_status, overstock_recommendation_id, overstock_selection_id, overstock_sku, overstock_inventory_snapshot, featured_product_id, offer_validation_status, offer_validation_reason, scheduled_at, published_at, archived_at, created_at"
       )
       .eq("company_id", company.id)
-      .not("overstock_recommendation_id", "is", null)
+      .or("overstock_sku.not.is.null,overstock_recommendation_id.not.is.null")
       .order("created_at", { ascending: false })
-      .limit(50),
+      .limit(80),
     buildOverstockPerformanceReport(company.id, 14).catch(
       () => EMPTY_PERFORMANCE_REPORT
     ),
   ]);
 
-  const currentRunStatus = contentRunRes.data?.status ?? null;
+  const visibleRuns = filterVisibleContentRuns(recentRunsRes.data ?? [], {
+    showControlledUat: false,
+  });
+  const currentRunStatus = visibleRuns[0]?.status ?? null;
+  const runWeekById: Record<string, string> = {};
+  for (const run of visibleRuns) {
+    runWeekById[run.id] = run.week_start;
+  }
+
+  const currentActiveRun =
+    visibleRuns.find(
+      (r) =>
+        ["gate1_pending", "producing", "gate2_pending", "complete"].includes(
+          r.status
+        ) && Boolean(r.trend_brief)
+    ) ?? null;
+
   const photos = (photosRes.data ?? []) as ProductPhoto[];
   const enrichedPhotoBundle = await enrichPhotosWithLiveOverstock(
     company.id,
@@ -193,7 +229,14 @@ export default async function ClientOverstockPage({ params }: PageProps) {
       s.skus.map((sku: string) => sku.trim().toUpperCase())
     )
   );
-  const activePosts = (activeOverstockPostsRes.data ?? []).filter(
+  const allOverstockPosts = (overstockPostsRes.data ?? []) as Array<
+    TrackerPostInput & {
+      concept?: string | null;
+      offer_validation_status?: string | null;
+      offer_validation_reason?: string | null;
+    }
+  >;
+  const activePosts = allOverstockPosts.filter(
     (p) =>
       !p.archived_at &&
       p.pipeline_stage !== "rejected" &&
@@ -219,6 +262,29 @@ export default async function ClientOverstockPage({ params }: PageProps) {
     }
   }
 
+  const currentRunOverstockPosts = currentActiveRun
+    ? activePosts.filter((p) => p.run_id === currentActiveRun.id)
+    : [];
+  const currentRunOverstockSkus = new Set(
+    currentRunOverstockPosts
+      .map((p) => (p.overstock_sku ?? "").trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const currentCampaign = currentActiveRun
+    ? {
+        runId: currentActiveRun.id,
+        weekStart: currentActiveRun.week_start,
+        status: currentActiveRun.status,
+        existingOverstockCount: currentRunOverstockPosts.length,
+        maxWeeklyOverstockConcepts: policy.maxWeeklyOverstockConcepts,
+        remainingSlots: Math.max(
+          0,
+          policy.maxWeeklyOverstockConcepts - currentRunOverstockPosts.length
+        ),
+        existingSkus: Array.from(currentRunOverstockSkus),
+      }
+    : null;
+
   const recSku = (r: OverstockRecommendation) =>
     (r.skus[0] ?? "").trim().toUpperCase();
 
@@ -239,6 +305,17 @@ export default async function ClientOverstockPage({ params }: PageProps) {
   const itemBySku = new Map(
     items.map((item) => [item.sku.trim().toUpperCase(), item])
   );
+
+  const productNameBySku: Record<string, string> = {};
+  for (const item of items) {
+    productNameBySku[item.sku.trim().toUpperCase()] = item.product_name;
+  }
+  for (const rec of recommendations) {
+    const skuKey = recSku(rec);
+    if (skuKey && !productNameBySku[skuKey] && rec.product_name) {
+      productNameBySku[skuKey] = rec.product_name;
+    }
+  }
 
   const readinessBySku: Record<string, MarketingReadinessResult> = {};
   const photoPreviewBySku: Record<
@@ -307,6 +384,50 @@ export default async function ClientOverstockPage({ params }: PageProps) {
   const reconciliation = buildQueueReconciliationReport(allQueuedSelections, {
     validityDays: policy.recommendationValidityDays,
   });
+  const reconciliationById: Record<
+    string,
+    {
+      recommendedAction: "keep" | "supersede_duplicate" | "expire";
+      duplicateOfId: string | null;
+      isExpired: boolean;
+      note: string;
+    }
+  > = {};
+  for (const r of reconciliation) {
+    reconciliationById[r.id] = {
+      recommendedAction: r.recommendedAction,
+      duplicateOfId: r.duplicateOfId,
+      isExpired: r.isExpired,
+      note: r.note,
+    };
+  }
+
+  const lifecycleSelections = (
+    (lifecycleSelectionsRes.data ?? []) as TrackerSelectionInput[]
+  ).filter(
+    (s) =>
+      s.source_type !== "ai_recommendation" &&
+      s.source_type !== "overstock_score"
+  );
+
+  const trackerEntries = buildOverstockCampaignTracker({
+    companySlug: params.company,
+    selections: lifecycleSelections,
+    posts: allOverstockPosts,
+    runWeekById,
+    productNameBySku,
+    photos: photos as unknown as MinimalPhotoRecord[],
+    reconciliationById,
+    canAddToCurrentCampaign: Boolean(
+      currentCampaign && currentCampaign.remainingSlots > 0
+    ),
+    currentRunOverstockSkus,
+  });
+
+  const expiredOrDisqualifiedCount = lifecycleSelections.filter((s) =>
+    ["cancelled", "expired", "disqualified", "superseded"].includes(s.status)
+  ).length;
+
   const syncStaleInfo = isInventorySyncStale(
     lastSyncAt,
     policy.inventoryMaxStaleHours
@@ -318,7 +439,9 @@ export default async function ClientOverstockPage({ params }: PageProps) {
     policy,
     queuedSelections: allQueuedSelections,
     reconciliation,
-    expiredOrDisqualifiedCount: (inactiveSelectionsRes.data ?? []).length,
+    trackerEntries,
+    currentCampaign,
+    expiredOrDisqualifiedCount,
     activeOverstockCampaignCount: activePosts.length,
     photoConfirmRequiredCount,
     promotionConflicts: promoCoordination.conflicts,
@@ -328,6 +451,15 @@ export default async function ClientOverstockPage({ params }: PageProps) {
     activePostBySku,
     performanceReport,
   };
+
+  const tabParam = searchParams?.tab;
+  const initialTab =
+    tabParam === "photos" ||
+    tabParam === "inventory" ||
+    tabParam === "performance" ||
+    tabParam === "recommendations"
+      ? tabParam
+      : "recommendations";
 
   return (
     <ClientLayout
@@ -341,6 +473,7 @@ export default async function ClientOverstockPage({ params }: PageProps) {
         items={items}
         initialQueued={queued}
         initialRecommendations={recommendations}
+        initialTab={initialTab}
         userEmail={sessionUser.email}
         loadError={loadError}
         currentRunStatus={currentRunStatus}

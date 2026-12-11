@@ -329,14 +329,14 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
   const { data: post, error: postError } = await admin
     .from("posts")
     .select(
-      "id, company_id, run_id, pipeline_stage, image_url, video_url, video_storyboard, suggested_time_tag, featured_product_id, voice_over_script, content_category, concept, creative_brief, production_mode, creative_style, aspect_ratio, visual_prompt, caption"
+      "id, company_id, run_id, pipeline_stage, image_url, video_url, video_storyboard, suggested_time_tag, featured_product_id, overstock_sku, voice_over_script, content_category, concept, creative_brief, production_mode, creative_style, aspect_ratio, visual_prompt, caption"
     )
     .eq("id", postId)
     .single();
 
   // Phase 2 columns may be absent until the additive migration is applied.
   const postLegacyFallback =
-    postError && /creative_brief|production_mode|creative_style|aspect_ratio/i.test(postError.message)
+    postError && /creative_brief|production_mode|creative_style|aspect_ratio|overstock_sku/i.test(postError.message)
       ? await admin
           .from("posts")
           .select(
@@ -361,6 +361,7 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
     video_url: string | null;
     suggested_time_tag: string | null;
     featured_product_id: string | null;
+    overstock_sku?: string | null;
     voice_over_script: string | null;
     content_category?: string | null;
     concept?: string | null;
@@ -405,6 +406,35 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
     const { isPhase3ControlledUatEnabled } = await import(
       "@/lib/phase3-uat/controlled"
     );
+
+    // Block authentic product advertisement production until a confirmed active
+    // product photograph is linked (never fabricate product packaging).
+    if (!isPhase3ControlledUatEnabled()) {
+      const { postRequiresAuthenticProductPhoto, evaluatePostPhotoReadiness } =
+        await import("@/lib/products/photo-readiness");
+      const postForReadiness = postRow as unknown as Parameters<
+        typeof evaluatePostPhotoReadiness
+      >[0]["post"];
+      if (postRequiresAuthenticProductPhoto(postForReadiness)) {
+        const { data: companyPhotos } = await admin
+          .from("product_photos")
+          .select(
+            "id, name, sku, suggested_sku, match_status, active, role, photo_url, optimized_url, thumbnail_url"
+          )
+          .eq("company_id", companyId);
+        const readiness = evaluatePostPhotoReadiness({
+          post: postForReadiness,
+          photos: (companyPhotos ?? []) as unknown as Parameters<
+            typeof evaluatePostPhotoReadiness
+          >[0]["photos"],
+          companySlug: "tropical-battery",
+        });
+        if (readiness.blocksProduction) {
+          throw new Error(`${readiness.label}: ${readiness.message}`);
+        }
+      }
+    }
+
     const useProgrammaticV3Path =
       isVideo &&
       (isPhase3ControlledUatEnabled() ||

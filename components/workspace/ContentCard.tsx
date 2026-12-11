@@ -1,14 +1,17 @@
 "use client";
 
+import Link from "next/link";
 import { format } from "date-fns";
 import {
   AlertTriangle,
+  Camera,
   ChevronDown,
   ChevronUp,
   Film,
   Globe,
   Image as ImageIcon,
   Images,
+  Link2,
   MoreHorizontal,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -36,6 +39,10 @@ import {
   type WorkspaceViewMode,
 } from "@/lib/content/workspace";
 import { stripInternalUatMarkers } from "@/lib/live-uat/isolation";
+import {
+  stripTechnicalResolveWarnings,
+  type PostPhotoReadiness,
+} from "@/lib/products/photo-readiness";
 import type { Post } from "@/lib/supabase/types";
 
 export type WorkspaceProductPhotoSummary = {
@@ -76,10 +83,12 @@ type ContentCardProps = {
   canAuthorize: boolean;
   capabilities?: WorkspaceCapabilities;
   productPhoto?: WorkspaceProductPhotoSummary | null;
+  photoReadiness?: PostPhotoReadiness | null;
   promotion?: WorkspacePromotionSummary | null;
   busy: boolean;
   onOpen: (post: Post, options?: { openFeedback?: boolean }) => void;
   onAction: (post: Post, action: WorkspaceActionKey) => void;
+  onLinkPhoto?: (post: Post, photoId?: string) => void;
 };
 
 function formatCardDate(iso: string): string {
@@ -409,16 +418,20 @@ export function ContentCard({
   canAuthorize,
   capabilities = DEFAULT_WORKSPACE_CAPABILITIES,
   productPhoto,
+  photoReadiness,
   promotion,
   busy,
   onOpen,
   onAction,
+  onLinkPhoto,
 }: ContentCardProps) {
   const [expanded, setExpanded] = useState(false);
 
   const status = deriveContentUxStatus(post);
   const info = getPostCommercialInfo(post, promotion);
-  const fullConcept = stripInternalUatMarkers(post.concept ?? "").trim();
+  const fullConcept = stripTechnicalResolveWarnings(
+    stripInternalUatMarkers(post.concept ?? "")
+  ).trim();
   const conceptTitle = info.briefHeadline ?? getPostHeadline(post, 96);
   const gridTitle = info.briefHeadline ?? getPostHeadline(post, 72);
   const primaryDate = getPrimaryDate(post);
@@ -430,6 +443,8 @@ export function ContentCard({
       action !== "reject_idea" &&
       action !== "archive"
   );
+  const approveIdeaBlockedByPhoto =
+    primaryAction === "approve_idea" && Boolean(photoReadiness?.blocksProduction);
   const canRequestChanges = actions.includes("request_changes");
   const canArchive = actions.includes("archive");
   const userError = getUserFacingErrorSummary(post, capabilities);
@@ -615,6 +630,53 @@ export function ContentCard({
             </div>
           ) : null}
 
+          {photoReadiness && photoReadiness.status !== "ready" ? (
+            <div
+              className={
+                photoReadiness.canLinkNow
+                  ? "mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-300/70 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-950 dark:border-emerald-800/70 dark:bg-emerald-950/35 dark:text-emerald-100"
+                  : "mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300/70 bg-amber-50/85 px-3 py-2 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-100"
+              }
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                {photoReadiness.canLinkNow ? (
+                  <Link2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" aria-hidden />
+                ) : (
+                  <Camera className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" aria-hidden />
+                )}
+                <div className="min-w-0">
+                  <span className="font-semibold">{photoReadiness.label}.</span>{" "}
+                  <span className="opacity-90">{photoReadiness.message}</span>
+                </div>
+              </div>
+              {photoReadiness.canLinkNow && onLinkPhoto ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  className="h-7 shrink-0 border-emerald-500/60 bg-white/90 text-xs text-emerald-950 hover:bg-white dark:bg-emerald-950/60 dark:text-emerald-100"
+                  onClick={() =>
+                    onLinkPhoto(post, photoReadiness.candidatePhotoId ?? undefined)
+                  }
+                >
+                  {photoReadiness.actionLabel ?? "Link confirmed photo"}
+                </Button>
+              ) : photoReadiness.actionHref && photoReadiness.actionLabel ? (
+                <Button
+                  asChild
+                  size="sm"
+                  variant="outline"
+                  className="h-7 shrink-0 border-amber-400/70 bg-white/90 text-xs text-amber-950 hover:bg-white dark:bg-amber-950/60 dark:text-amber-100"
+                >
+                  <Link href={photoReadiness.actionHref}>
+                    {photoReadiness.actionLabel}
+                  </Link>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
           {userError ? (
             <p className="pt-0.5 text-xs text-tbc-red">{userError}</p>
           ) : null}
@@ -636,7 +698,12 @@ export function ContentCard({
               type="button"
               size="sm"
               variant="outline"
-              disabled={busy}
+              disabled={busy || approveIdeaBlockedByPhoto}
+              title={
+                approveIdeaBlockedByPhoto && photoReadiness
+                  ? `${photoReadiness.label}: ${photoReadiness.message}`
+                  : undefined
+              }
               className="text-foreground hover:border-foreground/20 hover:bg-muted"
               onClick={() => onAction(post, primaryAction)}
             >
