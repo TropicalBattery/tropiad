@@ -1,3 +1,5 @@
+import { svgTextPath } from "@/lib/creative/fonts";
+
 export type BackgroundStyleId =
   | "premium_studio"
   | "dark_industrial"
@@ -178,7 +180,15 @@ export function renderBackgroundSvg(params: {
         <rect width="100%" height="100%" fill="url(#finegrid)"/>
         <rect x="${width * 0.06}" y="${height * 0.12}" width="${width * 0.014}" height="${height * 0.42}" fill="${warm}"/>
         <rect x="${width * 0.06}" y="${height * 0.72}" width="${width * 0.22}" height="3" fill="${primary}" fill-opacity="0.9"/>
-        <text x="${width * 0.08}" y="${height * 0.68}" fill="${warm}" fill-opacity="0.55" font-family="Arial, Helvetica, sans-serif" font-size="${Math.round(height * 0.028)}" font-weight="700">FLEET SUPPLY</text>
+        ${svgTextPath({
+          text: "FLEET SUPPLY",
+          x: width * 0.08,
+          y: height * 0.68,
+          fontSize: Math.round(height * 0.028),
+          fontWeight: 700,
+          fill: warm,
+          fillOpacity: 0.55,
+        })}
       `;
       break;
     case "premium_studio":

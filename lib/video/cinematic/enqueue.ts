@@ -226,6 +226,153 @@ export async function enqueueOrResumeCinematicVideoJob(params: {
 }
 
 /**
+ * Enqueue a zero-additional-provider-cost reassembly job for an already-generated
+ * cinematic video. Reuses the persisted storyboard, all succeeded Kie.ai clips,
+ * reference images, per-scene narration WAVs, and licensed music while preserving
+ * the existing post's live video_url untouched until the replacement passes all
+ * technical and pixel-level visual checks.
+ */
+export async function enqueueCinematicVideoReassemblyJob(params: {
+  postId: string;
+  companyId: string;
+  sourceJobId?: string;
+  runId?: string | null;
+}): Promise<{
+  jobId: string;
+  sourceJobId: string;
+  reusedClipsCount: number;
+}> {
+  const admin = createAdminClient() as unknown as SupabaseClient;
+
+  // Refuse duplicate active job on this post
+  const { data: activeRow } = await admin
+    .schema("ads")
+    .from("video_render_jobs")
+    .select("id")
+    .eq("post_id", params.postId)
+    .in("state", [...CINEMATIC_ACTIVE_JOB_STATES])
+    .limit(1)
+    .maybeSingle();
+
+  if (activeRow) {
+    throw new Error(
+      `Post ${params.postId} already has an active video render job (${activeRow.id}).`
+    );
+  }
+
+  let sourceQuery = admin
+    .schema("ads")
+    .from("video_render_jobs")
+    .select("*")
+    .eq("post_id", params.postId)
+    .eq("engine", CINEMATIC_VIDEO_ENGINE);
+
+  if (params.sourceJobId) {
+    sourceQuery = sourceQuery.eq("id", params.sourceJobId);
+  } else {
+    sourceQuery = sourceQuery
+      .eq("state", "ready")
+      .order("created_at", { ascending: false });
+  }
+
+  const { data: sourceRows, error: sourceErr } = await sourceQuery.limit(1);
+  if (sourceErr || !sourceRows || sourceRows.length === 0) {
+    throw new Error(
+      `Source cinematic job not found for post ${params.postId}${params.sourceJobId ? ` (job ${params.sourceJobId})` : ""}.`
+    );
+  }
+
+  const source = sourceRows[0] as {
+    id: string;
+    storyboard: unknown;
+    metrics: unknown;
+  };
+  const parsedSb = cinematicStoryboardSchema.safeParse(source.storyboard);
+  if (!parsedSb.success) {
+    throw new Error(
+      `Source job ${source.id} does not have a valid persisted storyboard for zero-cost reassembly.`
+    );
+  }
+  const sourceMetrics = source.metrics as CinematicJobMetrics | null;
+  if (!sourceMetrics || sourceMetrics.engine !== CINEMATIC_VIDEO_ENGINE) {
+    throw new Error(`Source job ${source.id} has invalid cinematic metrics.`);
+  }
+
+  const aiScenesCount = parsedSb.data.scenes.filter(
+    (s) => s.type === "ai_video"
+  ).length;
+  const reusableClips = (sourceMetrics.clips ?? []).filter(
+    (c) => c.status === "succeeded" && Boolean(c.clipStoragePath)
+  );
+  if (reusableClips.length < aiScenesCount) {
+    throw new Error(
+      `Source job ${source.id} only has ${reusableClips.length}/${aiScenesCount} persisted clips; cannot reassemble without paid regeneration.`
+    );
+  }
+
+  const reassemblyMetrics: CinematicJobMetrics = {
+    ...sourceMetrics,
+    stage: "queued",
+    revisionMode: "reassemble",
+    runId: params.runId ?? sourceMetrics.runId ?? null,
+    expenditure: {
+      ...sourceMetrics.expenditure,
+      estimatedKieCredits: 0,
+      reservedKieCredits: 0,
+      actualKieCredits: 0,
+      balanceBefore: null,
+      balanceAfter: null,
+      claudeUsd: 0,
+      cloudflareNeurons: 0,
+    },
+    clips: sourceMetrics.clips.map((c) => ({
+      ...c,
+      clipLocalPath: null,
+      creditsReserved: 0,
+      creditsConsumed: 0,
+    })),
+    artifacts: {
+      ...sourceMetrics.artifacts,
+      reusedFootageFromJobId: source.id,
+      outputStoragePath: null,
+      thumbStoragePath: null,
+    },
+    validation: null,
+    lastError: null,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const { data: inserted, error: insertErr } = await admin
+    .schema("ads")
+    .from("video_render_jobs")
+    .insert({
+      post_id: params.postId,
+      company_id: params.companyId,
+      state: "pending",
+      storyboard: parsedSb.data as never,
+      engine: CINEMATIC_VIDEO_ENGINE,
+      metrics: reassemblyMetrics as never,
+      attempt_count: 0,
+      lease_expires_at: null,
+      lease_token: null,
+    })
+    .select("id")
+    .single();
+
+  if (insertErr || !inserted) {
+    throw new Error(
+      `Failed to enqueue zero-cost reassembly job: ${insertErr?.message ?? "unknown error"}`
+    );
+  }
+
+  return {
+    jobId: inserted.id,
+    sourceJobId: source.id,
+    reusedClipsCount: reusableClips.length,
+  };
+}
+
+/**
  * Best-effort non-blocking nudge to the dedicated authenticated video worker
  * route (/api/internal/video-worker) so newly queued jobs begin promptly.
  *

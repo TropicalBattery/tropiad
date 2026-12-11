@@ -1,5 +1,10 @@
 import sharp from "sharp";
 
+import {
+  sanitizeOverlayTextForBundledFont,
+  svgTextPath,
+} from "@/lib/creative/fonts";
+
 /**
  * Build a contact sheet from representative JPEG/PNG frame buffers.
  */
@@ -40,11 +45,18 @@ export async function buildContactSheet(params: {
     const top = gap + row * (cellH + gap);
     composites.push({ input: thumbs[i].buf, left, top });
 
-    const label = labels[i] ?? `f${i + 1}`;
+    const label = sanitizeOverlayTextForBundledFont(labels[i] ?? `f${i + 1}`) || `f${i + 1}`;
+    const labelPath = svgTextPath({
+      text: label,
+      x: 0,
+      y: 18,
+      fontSize: 14,
+      fontWeight: 500,
+      fill: "#111111",
+      anchor: "start",
+    });
     const svg = `<svg width="${thumbW}" height="${labelH}" xmlns="http://www.w3.org/2000/svg">
-      <text x="0" y="18" font-size="14" fill="#111111" font-family="Arial, sans-serif">${label
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")}</text>
+      ${labelPath}
     </svg>`;
     composites.push({
       input: Buffer.from(svg),

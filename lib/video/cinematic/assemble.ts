@@ -3,6 +3,12 @@ import fs from "fs";
 import path from "path";
 import sharp, { type Metadata, type OverlayOptions } from "sharp";
 
+import {
+  assertBundledFontsAvailable,
+  fitFontSizeToWidth,
+  sanitizeOverlayTextForBundledFont,
+  svgTextPath,
+} from "@/lib/creative/fonts";
 import { runFfmpeg } from "@/lib/video/programmatic/v3/ffmpeg-compose";
 import {
   readWavDurationSec,
@@ -16,6 +22,11 @@ import type {
   CinematicStoryboard,
   CinematicValidationReport,
 } from "@/lib/video/cinematic/types";
+import {
+  validateRenderedVideoFrames,
+  validateVideoOverlayPng,
+  type VideoOverlayTextRegion,
+} from "@/lib/video/cinematic/validate-overlays";
 
 export const OUTPUT_WIDTH = 1080;
 export const OUTPUT_HEIGHT = 1920;
@@ -52,15 +63,6 @@ export type SpeechTrackCue = {
   endSec: number;
   durationSec: number;
 };
-
-function escapeXml(str: string): string {
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
 
 function resolveFfmpegBin(): string {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -105,6 +107,14 @@ export function buildSynchronizedAudioAndCaptionSchedule(params: {
   const captionCues: CaptionCue[] = [];
   let prevEnd = 0;
 
+  const closingSceneIndex = params.storyboard.scenes.findIndex(
+    (s) => s.type === "brand_closing"
+  );
+  const closingSceneStartSec =
+    closingSceneIndex >= 0 && params.sceneStartsSec[closingSceneIndex] != null
+      ? params.sceneStartsSec[closingSceneIndex]
+      : null;
+
   for (let i = 0; i < params.storyboard.scenes.length; i++) {
     const scene = params.storyboard.scenes[i];
     const audioInfo = params.sceneWavPaths.get(scene.scene_number);
@@ -126,18 +136,31 @@ export function buildSynchronizedAudioAndCaptionSchedule(params: {
 
     // Omit captions on final brand_closing scene so the CTA card stays completely unobstructed
     if (scene.type !== "brand_closing" && scene.captions.length > 0) {
+      const sanitizedCaptions = scene.captions
+        .map((c) => sanitizeOverlayTextForBundledFont(c))
+        .filter((c) => c.length > 0);
+      if (sanitizedCaptions.length === 0) continue;
+
+      const captionCeilingSec =
+        closingSceneStartSec != null
+          ? Math.min(params.totalVideoDurSec - 0.2, closingSceneStartSec - 0.15)
+          : params.totalVideoDurSec - 0.2;
+      const effectiveEnd = Math.min(endSec, captionCeilingSec);
+      if (effectiveEnd <= startSec + 0.2) continue;
+
+      const effectiveSpan = effectiveEnd - startSec;
       const totalChars =
-        scene.captions.reduce((acc, c) => acc + c.length, 0) || 1;
+        sanitizedCaptions.reduce((acc, c) => acc + c.length, 0) || 1;
       let cursor = startSec;
       const boxY = computeCaptionBoxY(scene.scene_number);
 
-      for (let cIdx = 0; cIdx < scene.captions.length; cIdx++) {
-        const text = scene.captions[cIdx];
+      for (let cIdx = 0; cIdx < sanitizedCaptions.length; cIdx++) {
+        const text = sanitizedCaptions[cIdx];
         const share = text.length / totalChars;
         const cEnd =
-          cIdx === scene.captions.length - 1
-            ? Math.min(endSec, params.totalVideoDurSec - 0.2)
-            : Number((cursor + audioInfo.durationSec * share).toFixed(3));
+          cIdx === sanitizedCaptions.length - 1
+            ? Number(effectiveEnd.toFixed(3))
+            : Number((cursor + effectiveSpan * share).toFixed(3));
         captionCues.push({
           sceneNumber: scene.scene_number,
           text,
@@ -154,30 +177,108 @@ export function buildSynchronizedAudioAndCaptionSchedule(params: {
   return { speechTracks, captionCues };
 }
 
-async function renderCaptionPng(
+export async function renderCaptionPng(
   text: string,
   boxY: number,
   outPng: string
 ): Promise<void> {
-  const safeText = escapeXml(text);
-  const fontSize = V2_CAPTION_STYLE.fontSizePx;
-  const estWidth = Math.min(
-    984,
-    Math.max(460, Math.round(text.length * 29.5 + 116))
-  );
-  const boxX = Math.round((OUTPUT_WIDTH - estWidth) / 2);
-  const boxH = V2_CAPTION_STYLE.boxHeightPx;
+  assertBundledFontsAvailable();
+  const cleanText = sanitizeOverlayTextForBundledFont(text);
+  if (!cleanText) {
+    throw new Error("Cannot render empty video caption overlay.");
+  }
 
-  const svg = `<svg width="${OUTPUT_WIDTH}" height="${OUTPUT_HEIGHT}" xmlns="http://www.w3.org/2000/svg">
-    <rect x="${boxX}" y="${boxY}" width="${estWidth}" height="${boxH}" rx="22" fill="#0D0F14" fill-opacity="0.84" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2"/>
-    <rect x="${boxX + 22}" y="${boxY + 28}" width="7" height="${boxH - 56}" rx="3.5" fill="#D32F2F"/>
-    <text x="${Math.round(OUTPUT_WIDTH / 2) + 10}" y="${boxY + 74}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="${fontSize}" font-weight="700" fill="#FFFFFF">${safeText}</text>
+  const maxBoxWidth = 984;
+  const accentLeftOffset = 22;
+  const accentWidth = 7;
+  const leftPadAfterAccent = 28;
+  const rightPad = 36;
+  const innerHorizontalReserve =
+    accentLeftOffset + accentWidth + leftPadAfterAccent + rightPad;
+  const maxTextWidth = maxBoxWidth - innerHorizontalReserve;
+
+  const fitted = fitFontSizeToWidth({
+    text: cleanText,
+    maxWidthPx: maxTextWidth,
+    startFontPx: V2_CAPTION_STYLE.fontSizePx,
+    minFontPx: 30,
+    fontWeight: 700,
+  });
+
+  const boxWidth = Math.min(
+    maxBoxWidth,
+    Math.max(460, Math.ceil(fitted.width + innerHorizontalReserve + 16))
+  );
+  const boxX = Math.round((OUTPUT_WIDTH - boxWidth) / 2);
+  const boxH = V2_CAPTION_STYLE.boxHeightPx;
+  const textAreaLeft = boxX + accentLeftOffset + accentWidth + leftPadAfterAccent;
+  const textAreaRight = boxX + boxWidth - rightPad;
+  const textCenterX = Math.round((textAreaLeft + textAreaRight) / 2);
+  // Center baseline vertically inside the 116px pill (cap height ~ 0.72 * fontSize)
+  const baselineY = Math.round(boxY + boxH / 2 + fitted.fontSize * 0.34);
+
+  const captionPath = svgTextPath({
+    text: cleanText,
+    x: textCenterX,
+    y: baselineY,
+    fontSize: fitted.fontSize,
+    fontWeight: 700,
+    fill: "#FFFFFF",
+    anchor: "middle",
+  });
+
+  const chromeSvg = `<svg width="${OUTPUT_WIDTH}" height="${OUTPUT_HEIGHT}" xmlns="http://www.w3.org/2000/svg">
+    <rect x="${boxX}" y="${boxY}" width="${boxWidth}" height="${boxH}" rx="22" fill="#0D0F14" fill-opacity="0.84" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2"/>
+    <rect x="${boxX + accentLeftOffset}" y="${boxY + 28}" width="${accentWidth}" height="${boxH - 56}" rx="3.5" fill="#D32F2F"/>
   </svg>`;
 
-  await sharp(Buffer.from(svg)).png().toFile(outPng);
+  const textOverlaySvg = `<svg width="${OUTPUT_WIDTH}" height="${OUTPUT_HEIGHT}" xmlns="http://www.w3.org/2000/svg">
+    ${captionPath}
+  </svg>`;
+
+  const [chromePng, textOverlayPng] = await Promise.all([
+    sharp(Buffer.from(chromeSvg)).png().toBuffer(),
+    sharp(Buffer.from(textOverlaySvg)).png().toBuffer(),
+  ]);
+
+  const compositedPng = await sharp(chromePng)
+    .composite([{ input: textOverlayPng, left: 0, top: 0 }])
+    .png()
+    .toBuffer();
+
+  const validation = await validateVideoOverlayPng({
+    compositedPng,
+    textOverlayPng,
+    expectedWidth: OUTPUT_WIDTH,
+    expectedHeight: OUTPUT_HEIGHT,
+    regions: [
+      {
+        name: `caption(${cleanText.slice(0, 24)})`,
+        text: cleanText,
+        fontSize: fitted.fontSize,
+        fontWeight: 700,
+        box: {
+          x: textCenterX - Math.ceil(fitted.width / 2),
+          y: baselineY - Math.ceil(fitted.fontSize * 0.8),
+          w: fitted.width,
+          h: Math.ceil(fitted.fontSize * 1.15),
+        },
+        container: { x: boxX, y: boxY, w: boxWidth, h: boxH },
+        minContrastDelta: 80,
+      },
+    ],
+  });
+
+  if (!validation.ok) {
+    throw new Error(
+      `Caption overlay failed visual quality validation: ${validation.issues.map((i) => i.message).join("; ")}`
+    );
+  }
+
+  fs.writeFileSync(outPng, compositedPng);
 }
 
-async function renderProductHeroPng(params: {
+export async function renderProductHeroPng(params: {
   outPng: string;
   logoPath: string;
   productImageBuffer: Buffer | null;
@@ -186,6 +287,7 @@ async function renderProductHeroPng(params: {
   eyebrowText: string;
   fallbackTitle: string;
 }): Promise<void> {
+  assertBundledFontsAvailable();
   const logoBuf = fs.existsSync(params.logoPath)
     ? await sharp(params.logoPath).resize({ width: 220, fit: "inside" }).png().toBuffer()
     : null;
@@ -201,17 +303,20 @@ async function renderProductHeroPng(params: {
     prodMeta = await sharp(prodBuf).metadata();
   }
 
-  const titleText = escapeXml(
-    (params.product?.name ?? params.fallbackTitle).slice(0, 34)
+  const cleanEyebrow = sanitizeOverlayTextForBundledFont(
+    params.eyebrowText.toUpperCase().slice(0, 32)
   );
-  const subtitleText = escapeXml(
+  const cleanTitle = sanitizeOverlayTextForBundledFont(
+    (params.product?.name ?? params.fallbackTitle).slice(0, 40)
+  );
+  const cleanSubtitle = sanitizeOverlayTextForBundledFont(
     params.product
       ? `SKU ${params.product.sku}${params.promotion?.approvedPriceJmd != null ? ` · J$${params.promotion.approvedPriceJmd.toLocaleString()}` : ""}`
       : params.promotion?.title ?? "Tropical Battery Jamaica"
   );
 
   const specs = (params.product?.verifiedSpecs ?? []).slice(0, 3);
-  const pillSpecs =
+  const pillSpecs = (
     specs.length >= 3
       ? specs
       : params.promotion?.approvedPriceJmd != null
@@ -224,16 +329,57 @@ async function renderProductHeroPng(params: {
             specs[0] ?? "Proven Power",
             specs[1] ?? "Trusted Fitment",
             specs[2] ?? "Local Support",
-          ];
+          ]
+  ).map((s) => sanitizeOverlayTextForBundledFont(s).slice(0, 22));
 
-  const pillText = (text: string) => escapeXml(text.slice(0, 18));
-  const pillFontPx = (text: string) => (text.length > 13 ? 25 : 30);
+  const eyebrowFit = fitFontSizeToWidth({
+    text: cleanEyebrow,
+    maxWidthPx: 492,
+    startFontPx: 22,
+    minFontPx: 15,
+    fontWeight: 700,
+    letterSpacing: 3,
+  });
+  const titleFit = fitFontSizeToWidth({
+    text: cleanTitle,
+    maxWidthPx: 960,
+    startFontPx: 50,
+    minFontPx: 32,
+    fontWeight: 800,
+  });
+  const subtitleFit = fitFontSizeToWidth({
+    text: cleanSubtitle,
+    maxWidthPx: 960,
+    startFontPx: 28,
+    minFontPx: 19,
+    fontWeight: 500,
+  });
+  const trustedLabel = "TRUSTED ISLANDWIDE";
+  const trustedFit = fitFontSizeToWidth({
+    text: trustedLabel,
+    maxWidthPx: 360,
+    startFontPx: 24,
+    minFontPx: 17,
+    fontWeight: 700,
+    letterSpacing: 3.5,
+  });
 
-  const noProductHeroMarkup = !prodBuf
+  const pillCenters = [230, 540, 850] as const;
+  const pillBoxes = [90, 400, 710] as const;
+  const fittedPills = pillSpecs.map((label) =>
+    fitFontSizeToWidth({
+      text: label,
+      maxWidthPx: 244,
+      startFontPx: label.length > 13 ? 25 : 30,
+      minFontPx: 17,
+      fontWeight: 800,
+    })
+  );
+
+  const noProductCircleMarkup = !prodBuf
     ? `
     <circle cx="540" cy="700" r="245" fill="#181C24" stroke="#D32F2F" stroke-width="5" stroke-opacity="0.85"/>
-    <circle cx="540" cy="700" r="215" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.16"/>
-    <text x="540" y="885" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="700" letter-spacing="3.5" fill="#F8FAFC">TRUSTED ISLANDWIDE</text>`
+    <circle cx="540" cy="700" r="215" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.16"/>`
     : "";
 
   const bgSvg = `<svg width="${OUTPUT_WIDTH}" height="${OUTPUT_HEIGHT}" xmlns="http://www.w3.org/2000/svg">
@@ -254,23 +400,159 @@ async function renderProductHeroPng(params: {
     <rect x="0" y="1090" width="${OUTPUT_WIDTH}" height="830" fill="url(#stage)"/>
 
     <rect x="270" y="255" width="540" height="44" rx="22" fill="#D32F2F" fill-opacity="0.18" stroke="#D32F2F" stroke-opacity="0.55" stroke-width="1.5"/>
-    <text x="540" y="284" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700" letter-spacing="3" fill="#FFFFFF">${escapeXml(params.eyebrowText.toUpperCase().slice(0, 28))}</text>
-    ${noProductHeroMarkup}
+    ${noProductCircleMarkup}
 
     <rect x="440" y="1128" width="200" height="5" rx="2.5" fill="#D32F2F"/>
 
-    <text x="540" y="1205" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="50" font-weight="800" fill="#FFFFFF">${titleText}</text>
-    <text x="540" y="1256" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="28" font-weight="500" fill="#B8C0CC">${subtitleText}</text>
-
     <rect x="90" y="1305" width="280" height="118" rx="18" fill="#181C24" stroke="#2D3340" stroke-width="2"/>
-    <text x="230" y="1374" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="${pillFontPx(pillSpecs[0])}" font-weight="800" fill="#FFFFFF">${pillText(pillSpecs[0])}</text>
-
     <rect x="400" y="1305" width="280" height="118" rx="18" fill="#181C24" stroke="#D32F2F" stroke-opacity="0.6" stroke-width="2"/>
-    <text x="540" y="1374" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="${pillFontPx(pillSpecs[1])}" font-weight="800" fill="#FFFFFF">${pillText(pillSpecs[1])}</text>
-
     <rect x="710" y="1305" width="280" height="118" rx="18" fill="#181C24" stroke="#2D3340" stroke-width="2"/>
-    <text x="850" y="1374" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="${pillFontPx(pillSpecs[2])}" font-weight="800" fill="#FFFFFF">${pillText(pillSpecs[2])}</text>
   </svg>`;
+
+  const eyebrowBaselineY = Math.round(255 + 44 / 2 + eyebrowFit.fontSize * 0.35);
+  const textPaths: string[] = [
+    svgTextPath({
+      text: cleanEyebrow,
+      x: 540,
+      y: eyebrowBaselineY,
+      fontSize: eyebrowFit.fontSize,
+      fontWeight: 700,
+      letterSpacing: 3,
+      fill: "#FFFFFF",
+      anchor: "middle",
+    }),
+    svgTextPath({
+      text: cleanTitle,
+      x: 540,
+      y: 1205,
+      fontSize: titleFit.fontSize,
+      fontWeight: 800,
+      fill: "#FFFFFF",
+      anchor: "middle",
+    }),
+    svgTextPath({
+      text: cleanSubtitle,
+      x: 540,
+      y: 1256,
+      fontSize: subtitleFit.fontSize,
+      fontWeight: 500,
+      fill: "#B8C0CC",
+      anchor: "middle",
+    }),
+  ];
+
+  const regions: VideoOverlayTextRegion[] = [
+    {
+      name: "hero_eyebrow",
+      text: cleanEyebrow,
+      fontSize: eyebrowFit.fontSize,
+      fontWeight: 700,
+      box: {
+        x: 540 - Math.ceil(eyebrowFit.width / 2),
+        y: eyebrowBaselineY - Math.ceil(eyebrowFit.fontSize * 0.8),
+        w: eyebrowFit.width,
+        h: Math.ceil(eyebrowFit.fontSize * 1.1),
+      },
+      container: { x: 270, y: 255, w: 540, h: 44 },
+      minContrastDelta: 60,
+    },
+    {
+      name: "hero_title",
+      text: cleanTitle,
+      fontSize: titleFit.fontSize,
+      fontWeight: 800,
+      box: {
+        x: 540 - Math.ceil(titleFit.width / 2),
+        y: 1205 - Math.ceil(titleFit.fontSize * 0.8),
+        w: titleFit.width,
+        h: Math.ceil(titleFit.fontSize * 1.05),
+      },
+      container: { x: 48, y: 1145, w: OUTPUT_WIDTH - 96, h: 80 },
+      minContrastDelta: 80,
+    },
+    {
+      name: "hero_subtitle",
+      text: cleanSubtitle,
+      fontSize: subtitleFit.fontSize,
+      fontWeight: 500,
+      box: {
+        x: 540 - Math.ceil(subtitleFit.width / 2),
+        y: 1256 - Math.ceil(subtitleFit.fontSize * 0.8),
+        w: subtitleFit.width,
+        h: Math.ceil(subtitleFit.fontSize * 1.08),
+      },
+      container: { x: 48, y: 1228, w: OUTPUT_WIDTH - 96, h: 52 },
+      minContrastDelta: 60,
+    },
+  ];
+
+  if (!prodBuf) {
+    textPaths.push(
+      svgTextPath({
+        text: trustedLabel,
+        x: 540,
+        y: 885,
+        fontSize: trustedFit.fontSize,
+        fontWeight: 700,
+        letterSpacing: 3.5,
+        fill: "#F8FAFC",
+        anchor: "middle",
+      })
+    );
+    regions.push({
+      name: "hero_trusted_badge",
+      text: trustedLabel,
+      fontSize: trustedFit.fontSize,
+      fontWeight: 700,
+      box: {
+        x: 540 - Math.ceil(trustedFit.width / 2),
+        y: 885 - Math.ceil(trustedFit.fontSize * 0.82),
+        w: trustedFit.width,
+        h: Math.ceil(trustedFit.fontSize * 1.15),
+      },
+      container: { x: 300, y: 840, w: 480, h: 70 },
+      minContrastDelta: 80,
+    });
+  }
+
+  for (let i = 0; i < 3; i += 1) {
+    const label = pillSpecs[i];
+    const fit = fittedPills[i];
+    const baselineY = Math.round(1305 + 118 / 2 + fit.fontSize * 0.35);
+    textPaths.push(
+      svgTextPath({
+        text: label,
+        x: pillCenters[i],
+        y: baselineY,
+        fontSize: fit.fontSize,
+        fontWeight: 800,
+        fill: "#FFFFFF",
+        anchor: "middle",
+      })
+    );
+    regions.push({
+      name: `hero_spec_pill_${i + 1}`,
+      text: label,
+      fontSize: fit.fontSize,
+      fontWeight: 800,
+      box: {
+        x: pillCenters[i] - Math.ceil(fit.width / 2),
+        y: baselineY - Math.ceil(fit.fontSize * 0.82),
+        w: fit.width,
+        h: Math.ceil(fit.fontSize * 1.15),
+      },
+      container: { x: pillBoxes[i], y: 1305, w: 280, h: 118 },
+      minContrastDelta: 80,
+    });
+  }
+
+  const textOverlaySvg = `<svg width="${OUTPUT_WIDTH}" height="${OUTPUT_HEIGHT}" xmlns="http://www.w3.org/2000/svg">
+    ${textPaths.join("\n")}
+  </svg>`;
+
+  const textOverlayPng = await sharp(Buffer.from(textOverlaySvg))
+    .png()
+    .toBuffer();
 
   const composites: OverlayOptions[] = [];
   if (logoBuf && logoMeta) {
@@ -300,11 +582,30 @@ async function renderProductHeroPng(params: {
       top: Math.round(740 - (prodMeta.height ?? 500) / 2),
     });
   }
+  composites.push({ input: textOverlayPng, left: 0, top: 0 });
 
-  await sharp(Buffer.from(bgSvg)).composite(composites).png().toFile(params.outPng);
+  const compositedPng = await sharp(Buffer.from(bgSvg))
+    .composite(composites)
+    .png()
+    .toBuffer();
+
+  const validation = await validateVideoOverlayPng({
+    compositedPng,
+    textOverlayPng,
+    expectedWidth: OUTPUT_WIDTH,
+    expectedHeight: OUTPUT_HEIGHT,
+    regions,
+  });
+  if (!validation.ok) {
+    throw new Error(
+      `Product hero slate failed visual quality validation: ${validation.issues.map((i) => i.message).join("; ")}`
+    );
+  }
+
+  fs.writeFileSync(params.outPng, compositedPng);
 }
 
-async function renderBrandClosingPng(params: {
+export async function renderBrandClosingPng(params: {
   outPng: string;
   logoPath: string;
   headline: string;
@@ -312,16 +613,74 @@ async function renderBrandClosingPng(params: {
   tagline: string;
   musicAttribution?: string | null;
 }): Promise<void> {
+  assertBundledFontsAvailable();
   const logoBuf = fs.existsSync(params.logoPath)
     ? await sharp(params.logoPath).resize({ width: 460, fit: "inside" }).png().toBuffer()
     : null;
   const logoMeta = logoBuf ? await sharp(logoBuf).metadata() : null;
 
+  const cleanHeadline = sanitizeOverlayTextForBundledFont(
+    params.headline.slice(0, 44)
+  );
+  const cleanCta = sanitizeOverlayTextForBundledFont(params.ctaText);
+  const cleanTagline = sanitizeOverlayTextForBundledFont(
+    params.tagline.slice(0, 64)
+  );
+  const cleanMusic = params.musicAttribution
+    ? sanitizeOverlayTextForBundledFont(params.musicAttribution)
+    : "";
+
   // Split long CTA text cleanly across up to 2 lines inside the red pill
-  const words = params.ctaText.trim().split(/\s+/);
+  const words = cleanCta.split(/\s+/).filter(Boolean);
   const mid = Math.ceil(words.length / 2);
-  const ctaLine1 = words.length > 5 ? words.slice(0, mid).join(" ") : params.ctaText;
+  const ctaLine1 = words.length > 5 ? words.slice(0, mid).join(" ") : cleanCta;
   const ctaLine2 = words.length > 5 ? words.slice(mid).join(" ") : "";
+
+  const headlineFit = fitFontSizeToWidth({
+    text: cleanHeadline,
+    maxWidthPx: 960,
+    startFontPx: 64,
+    minFontPx: 36,
+    fontWeight: 800,
+  });
+  const ctaMaxW = 824;
+  const ctaFit1 = fitFontSizeToWidth({
+    text: ctaLine1,
+    maxWidthPx: ctaMaxW,
+    startFontPx: ctaLine2 ? 32 : 36,
+    minFontPx: 22,
+    fontWeight: 700,
+  });
+  const ctaFit2 = ctaLine2
+    ? fitFontSizeToWidth({
+        text: ctaLine2,
+        maxWidthPx: ctaMaxW,
+        startFontPx: ctaFit1.fontSize,
+        minFontPx: 22,
+        fontWeight: 700,
+      })
+    : null;
+  const ctaFontSize = ctaFit2
+    ? Math.min(ctaFit1.fontSize, ctaFit2.fontSize)
+    : ctaFit1.fontSize;
+
+  const taglineFit = fitFontSizeToWidth({
+    text: cleanTagline,
+    maxWidthPx: 960,
+    startFontPx: 28,
+    minFontPx: 19,
+    fontWeight: 500,
+    letterSpacing: 1.5,
+  });
+  const musicFit = cleanMusic
+    ? fitFontSizeToWidth({
+        text: cleanMusic,
+        maxWidthPx: 980,
+        startFontPx: 18,
+        minFontPx: 14,
+        fontWeight: 400,
+      })
+    : null;
 
   const bgSvg = `<svg width="${OUTPUT_WIDTH}" height="${OUTPUT_HEIGHT}" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -332,25 +691,166 @@ async function renderBrandClosingPng(params: {
     </defs>
     <rect width="${OUTPUT_WIDTH}" height="${OUTPUT_HEIGHT}" fill="#0D0F14"/>
     <rect width="${OUTPUT_WIDTH}" height="${OUTPUT_HEIGHT}" fill="url(#cGlow)"/>
-
-    <text x="540" y="960" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="64" font-weight="800" fill="#FFFFFF">${escapeXml(params.headline.slice(0, 34))}</text>
     <rect x="420" y="1020" width="240" height="6" rx="3" fill="#D32F2F"/>
-
     <rect x="96" y="1085" width="888" height="124" rx="22" fill="#D32F2F"/>
-    ${
-      ctaLine2
-        ? `<text x="540" y="1140" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="32" font-weight="700" fill="#FFFFFF">${escapeXml(ctaLine1)}</text>
-           <text x="540" y="1184" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="32" font-weight="700" fill="#FFFFFF">${escapeXml(ctaLine2)}</text>`
-        : `<text x="540" y="1160" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="34" font-weight="700" fill="#FFFFFF">${escapeXml(ctaLine1)}</text>`
-    }
-
-    <text x="540" y="1310" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="28" font-weight="600" letter-spacing="1.5" fill="#CBD5E1">${escapeXml(params.tagline.slice(0, 48))}</text>
-    ${
-      params.musicAttribution
-        ? `<text x="540" y="1825" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="18" fill="#64748B">${escapeXml(params.musicAttribution)}</text>`
-        : ""
-    }
   </svg>`;
+
+  const textPaths: string[] = [
+    svgTextPath({
+      text: cleanHeadline,
+      x: 540,
+      y: 960,
+      fontSize: headlineFit.fontSize,
+      fontWeight: 800,
+      fill: "#FFFFFF",
+      anchor: "middle",
+    }),
+  ];
+
+  const regions: VideoOverlayTextRegion[] = [
+    {
+      name: "closing_headline",
+      text: cleanHeadline,
+      fontSize: headlineFit.fontSize,
+      fontWeight: 800,
+      box: {
+        x: 540 - Math.ceil(headlineFit.width / 2),
+        y: 960 - Math.ceil(headlineFit.fontSize * 0.82),
+        w: headlineFit.width,
+        h: Math.ceil(headlineFit.fontSize * 1.15),
+      },
+      container: { x: 48, y: 880, w: OUTPUT_WIDTH - 96, h: 110 },
+      minContrastDelta: 80,
+    },
+  ];
+
+  if (ctaLine2) {
+    textPaths.push(
+      svgTextPath({
+        text: ctaLine1,
+        x: 540,
+        y: 1140,
+        fontSize: ctaFontSize,
+        fontWeight: 700,
+        fill: "#FFFFFF",
+        anchor: "middle",
+      }),
+      svgTextPath({
+        text: ctaLine2,
+        x: 540,
+        y: 1184,
+        fontSize: ctaFontSize,
+        fontWeight: 700,
+        fill: "#FFFFFF",
+        anchor: "middle",
+      })
+    );
+    regions.push({
+      name: "closing_cta",
+      text: `${ctaLine1} ${ctaLine2}`,
+      fontSize: ctaFontSize,
+      fontWeight: 700,
+      lineCount: 2,
+      lineHeight: 44 / ctaFontSize,
+      box: {
+        x: 120,
+        y: 1140 - Math.ceil(ctaFontSize * 0.82),
+        w: 840,
+        h: 44 + Math.ceil(ctaFontSize * 1.15),
+      },
+      container: { x: 96, y: 1085, w: 888, h: 124 },
+      minContrastDelta: 80,
+    });
+  } else {
+    const ctaBaselineY = Math.round(1085 + 124 / 2 + ctaFontSize * 0.35);
+    textPaths.push(
+      svgTextPath({
+        text: ctaLine1,
+        x: 540,
+        y: ctaBaselineY,
+        fontSize: ctaFontSize,
+        fontWeight: 700,
+        fill: "#FFFFFF",
+        anchor: "middle",
+      })
+    );
+    regions.push({
+      name: "closing_cta",
+      text: ctaLine1,
+      fontSize: ctaFontSize,
+      fontWeight: 700,
+      box: {
+        x: 540 - Math.ceil(ctaFit1.width / 2),
+        y: ctaBaselineY - Math.ceil(ctaFontSize * 0.82),
+        w: ctaFit1.width,
+        h: Math.ceil(ctaFontSize * 1.15),
+      },
+      container: { x: 96, y: 1085, w: 888, h: 124 },
+      minContrastDelta: 80,
+    });
+  }
+
+  textPaths.push(
+    svgTextPath({
+      text: cleanTagline,
+      x: 540,
+      y: 1310,
+      fontSize: taglineFit.fontSize,
+      fontWeight: 500,
+      letterSpacing: 1.5,
+      fill: "#CBD5E1",
+      anchor: "middle",
+    })
+  );
+  regions.push({
+    name: "closing_tagline",
+    text: cleanTagline,
+    fontSize: taglineFit.fontSize,
+    fontWeight: 500,
+    box: {
+      x: 540 - Math.ceil(taglineFit.width / 2),
+      y: 1310 - Math.ceil(taglineFit.fontSize * 0.82),
+      w: taglineFit.width,
+      h: Math.ceil(taglineFit.fontSize * 1.15),
+    },
+    container: { x: 48, y: 1265, w: OUTPUT_WIDTH - 96, h: 72 },
+    minContrastDelta: 65,
+  });
+
+  if (cleanMusic && musicFit) {
+    textPaths.push(
+      svgTextPath({
+        text: cleanMusic,
+        x: 540,
+        y: 1825,
+        fontSize: musicFit.fontSize,
+        fontWeight: 400,
+        fill: "#64748B",
+        anchor: "middle",
+      })
+    );
+    regions.push({
+      name: "closing_music_attribution",
+      text: cleanMusic,
+      fontSize: musicFit.fontSize,
+      fontWeight: 400,
+      box: {
+        x: 540 - Math.ceil(musicFit.width / 2),
+        y: 1825 - Math.ceil(musicFit.fontSize * 0.85),
+        w: musicFit.width,
+        h: Math.ceil(musicFit.fontSize * 1.2),
+      },
+      container: { x: 36, y: 1795, w: OUTPUT_WIDTH - 72, h: 56 },
+      minContrastDelta: 30,
+    });
+  }
+
+  const textOverlaySvg = `<svg width="${OUTPUT_WIDTH}" height="${OUTPUT_HEIGHT}" xmlns="http://www.w3.org/2000/svg">
+    ${textPaths.join("\n")}
+  </svg>`;
+  const textOverlayPng = await sharp(Buffer.from(textOverlaySvg))
+    .png()
+    .toBuffer();
 
   const composites: OverlayOptions[] = [];
   if (logoBuf && logoMeta) {
@@ -360,8 +860,27 @@ async function renderBrandClosingPng(params: {
       top: 560,
     });
   }
+  composites.push({ input: textOverlayPng, left: 0, top: 0 });
 
-  await sharp(Buffer.from(bgSvg)).composite(composites).png().toFile(params.outPng);
+  const compositedPng = await sharp(Buffer.from(bgSvg))
+    .composite(composites)
+    .png()
+    .toBuffer();
+
+  const validation = await validateVideoOverlayPng({
+    compositedPng,
+    textOverlayPng,
+    expectedWidth: OUTPUT_WIDTH,
+    expectedHeight: OUTPUT_HEIGHT,
+    regions,
+  });
+  if (!validation.ok) {
+    throw new Error(
+      `Closing brand slate failed visual quality validation: ${validation.issues.map((i) => i.message).join("; ")}`
+    );
+  }
+
+  fs.writeFileSync(params.outPng, compositedPng);
 }
 
 /**
@@ -761,6 +1280,57 @@ export async function assembleCinematicCommercial(params: {
     thumbPath,
     movingFootageSec,
   });
+
+  // 7. Visual quality verification on actual extracted frames of the final muxed MP4
+  if (validation.checksPassed) {
+    const heroIndex = params.storyboard.scenes.findIndex(
+      (s) => s.type === "product_hero"
+    );
+    const closingIndex = params.storyboard.scenes.findIndex(
+      (s) => s.type === "brand_closing"
+    );
+    const firstCaption = captionCues.find((c) => c.endSec - c.startSec >= 0.4);
+    const captionSample = firstCaption
+      ? {
+          timestampSec: Number(
+            ((firstCaption.startSec + firstCaption.endSec) / 2).toFixed(2)
+          ),
+          boxY: firstCaption.boxY,
+          boxH: V2_CAPTION_STYLE.boxHeightPx,
+        }
+      : null;
+    const productHeroSampleSec =
+      heroIndex >= 0 && sceneStarts[heroIndex] != null
+        ? Number((sceneStarts[heroIndex] + 1.5).toFixed(2))
+        : null;
+    const brandClosingSampleSec =
+      closingIndex >= 0 && sceneStarts[closingIndex] != null
+        ? Number(
+            Math.min(
+              totalVideoDur - 0.9,
+              sceneStarts[closingIndex] + 1.6
+            ).toFixed(2)
+          )
+        : null;
+
+    const frameCheck = await validateRenderedVideoFrames({
+      ffmpegBin: resolveFfmpegBin(),
+      mp4Path: finalMp4Path,
+      workDir: params.workDir,
+      captionSample,
+      productHeroSampleSec,
+      brandClosingSampleSec,
+    });
+
+    if (!frameCheck.ok) {
+      validation.errors.push(
+        ...frameCheck.issues.map(
+          (i) => `Visual frame check [${i.region}]: ${i.message}`
+        )
+      );
+      validation.checksPassed = false;
+    }
+  }
 
   return {
     mp4Path: finalMp4Path,

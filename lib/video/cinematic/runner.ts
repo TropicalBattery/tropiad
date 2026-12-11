@@ -353,17 +353,24 @@ export async function executeCinematicVideoForPost(params: {
       }
     : null;
 
+  const preserveExistingLiveAd =
+    existingMetrics?.revisionMode === "reassemble" && Boolean(post.video_url);
+
   // Reflect active cinematic production on ads.posts without setting
   // pipeline_stage='producing' (which legacy Veo video-poll inspects).
-  await admin
-    .from("posts")
-    .update({
-      media_provider: CINEMATIC_VIDEO_ENGINE,
-      pipeline_stage: "visual",
-      error_message: null,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", post.id);
+  // For zero-cost reassembly of an already-live ad, leave ads.posts untouched
+  // until the corrected replacement finishes and passes all validation gates.
+  if (!preserveExistingLiveAd) {
+    await admin
+      .from("posts")
+      .update({
+        media_provider: CINEMATIC_VIDEO_ENGINE,
+        pipeline_stage: "visual",
+        error_message: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", post.id);
+  }
 
   let result: RunCinematicPipelineResult;
   try {
@@ -423,14 +430,16 @@ export async function executeCinematicVideoForPost(params: {
     }
     const msg =
       err instanceof Error ? err.message : "Cinematic video production failed.";
-    await admin
-      .from("posts")
-      .update({
-        pipeline_stage: "failed",
-        error_message: msg.slice(0, 500),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", post.id);
+    if (!preserveExistingLiveAd) {
+      await admin
+        .from("posts")
+        .update({
+          pipeline_stage: "failed",
+          error_message: msg.slice(0, 500),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", post.id);
+    }
     throw err;
   }
 
@@ -444,14 +453,16 @@ export async function executeCinematicVideoForPost(params: {
 
   if (result.status !== "ready" || !result.videoUrl) {
     const msg = result.errorMessage ?? "Cinematic video production failed.";
-    await admin
-      .from("posts")
-      .update({
-        pipeline_stage: "failed",
-        error_message: msg.slice(0, 500),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", post.id);
+    if (!preserveExistingLiveAd) {
+      await admin
+        .from("posts")
+        .update({
+          pipeline_stage: "failed",
+          error_message: msg.slice(0, 500),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", post.id);
+    }
     throw new Error(msg);
   }
 

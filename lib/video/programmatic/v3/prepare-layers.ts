@@ -3,6 +3,10 @@ import path from "path";
 
 import sharp from "sharp";
 
+import {
+  sanitizeOverlayTextForBundledFont,
+  svgTextPath,
+} from "@/lib/creative/fonts";
 import { trimProductBuffer } from "@/lib/creative/product-trim";
 import {
   fitTextBlock,
@@ -216,11 +220,19 @@ async function renderGraphicPlate(
       <polygon points="${w * 0.48},${h * 0.22} ${w * 0.38},${h * 0.52} ${w * 0.48},${h * 0.52} ${w * 0.4},${h * 0.78} ${w * 0.58},${h * 0.42} ${w * 0.48},${h * 0.42}" fill="#F5A000"/>
     </svg>`;
   } else if (kind === "step") {
-    const n = (layer.text ?? "1").slice(0, 1);
+    const n = sanitizeOverlayTextForBundledFont(layer.text ?? "1").slice(0, 1) || "1";
+    const stepPath = svgTextPath({
+      text: n,
+      x: w / 2,
+      y: h * 0.66,
+      fontSize: Math.min(w, h) * 0.45,
+      fontWeight: 700,
+      fill: "#FFFFFF",
+      anchor: "middle",
+    });
     svg = `<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg">
       <circle cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) * 0.42}" fill="${color}"/>
-      <text x="${w / 2}" y="${h * 0.62}" text-anchor="middle" font-size="${Math.min(w, h) * 0.45}"
-        font-weight="700" fill="#FFFFFF" font-family="Arial,sans-serif">${n}</text>
+      ${stepPath}
     </svg>`;
   } else {
     svg = `<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg">

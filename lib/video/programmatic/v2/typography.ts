@@ -1,5 +1,13 @@
 import sharp from "sharp";
 
+import {
+  assertBundledFontsAvailable,
+  fitFontSizeToWidth,
+  measureFontTextWidth,
+  sanitizeOverlayTextForBundledFont,
+  svgTextPath,
+} from "@/lib/creative/fonts";
+
 export function escapeSvgText(value: string): string {
   return value
     .replace(/&/g, "&amp;")
@@ -8,8 +16,18 @@ export function escapeSvgText(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
-/** Approximate average glyph width for bold sans (fraction of font size). */
-const CHAR_WIDTH = 0.55;
+function truncateWordToWidth(
+  word: string,
+  maxWidthPx: number,
+  fontPx: number
+): string {
+  if (measureFontTextWidth(word, fontPx, 700) <= maxWidthPx) return word;
+  let end = word.length - 1;
+  while (end > 1 && measureFontTextWidth(`${word.slice(0, end)}…`, fontPx, 700) > maxWidthPx) {
+    end -= 1;
+  }
+  return `${word.slice(0, Math.max(1, end))}…`;
+}
 
 export function wrapTextToWidth(
   text: string,
@@ -17,25 +35,31 @@ export function wrapTextToWidth(
   fontPx: number,
   maxLines: number
 ): { lines: string[]; fits: boolean; usedFontPx: number } {
-  const words = text.trim().split(/\s+/).filter(Boolean);
+  const clean = sanitizeOverlayTextForBundledFont(text);
+  const words = clean.split(/\s+/).filter(Boolean);
   if (words.length === 0) {
     return { lines: [], fits: true, usedFontPx: fontPx };
   }
 
-  const maxChars = Math.max(4, Math.floor(maxWidthPx / (fontPx * CHAR_WIDTH)));
   const lines: string[] = [];
   let current = "";
+  let truncated = false;
 
   for (const word of words) {
     const next = current ? `${current} ${word}` : word;
-    if (next.length <= maxChars) {
+    if (measureFontTextWidth(next, fontPx, 700) <= maxWidthPx) {
       current = next;
     } else {
       if (current) lines.push(current);
       if (lines.length >= maxLines) {
         return { lines, fits: false, usedFontPx: fontPx };
       }
-      current = word.length > maxChars ? `${word.slice(0, maxChars - 1)}…` : word;
+      if (measureFontTextWidth(word, fontPx, 700) > maxWidthPx) {
+        current = truncateWordToWidth(word, maxWidthPx, fontPx);
+        truncated = true;
+      } else {
+        current = word;
+      }
     }
   }
   if (current && lines.length < maxLines) lines.push(current);
@@ -43,8 +67,11 @@ export function wrapTextToWidth(
     return { lines, fits: false, usedFontPx: fontPx };
   }
 
-  const leftover = words.join(" ").length > lines.join(" ").length;
-  return { lines, fits: !leftover || lines.join(" ") === words.join(" "), usedFontPx: fontPx };
+  const allLinesFit =
+    !truncated &&
+    lines.every((l) => measureFontTextWidth(l, fontPx, 700) <= maxWidthPx);
+  const joinedMatches = lines.join(" ") === words.join(" ");
+  return { lines, fits: allLinesFit && joinedMatches, usedFontPx: fontPx };
 }
 
 /**
@@ -105,6 +132,7 @@ export async function renderTextOverlay(params: {
   color: string;
   shadow?: boolean;
 }): Promise<Buffer> {
+  assertBundledFontsAvailable();
   const lineHeight = params.fontPx * 1.15;
   const startY =
     (params.height - params.lines.length * lineHeight) / 2 + params.fontPx * 0.85;
@@ -122,18 +150,38 @@ export async function renderTextOverlay(params: {
         : params.width / 2;
 
   const shadow = params.shadow !== false;
-  const texts = params.lines
+  const paths = params.lines
     .map((line, i) => {
+      const cleanLine = sanitizeOverlayTextForBundledFont(line);
+      if (!cleanLine) return "";
       const y = startY + i * lineHeight;
-      const body = escapeSvgText(line);
-      const shadowEl = shadow
-        ? `<text x="${x}" y="${y + 2}" text-anchor="${anchor}" font-size="${params.fontPx}" font-weight="700" fill="rgba(0,0,0,0.55)" font-family="Arial, Helvetica, sans-serif">${body}</text>`
+      const shadowPath = shadow
+        ? svgTextPath({
+            text: cleanLine,
+            x,
+            y: y + 2,
+            fontSize: params.fontPx,
+            fontWeight: 700,
+            fill: "#000000",
+            fillOpacity: 0.55,
+            anchor,
+          })
         : "";
-      return `${shadowEl}<text x="${x}" y="${y}" text-anchor="${anchor}" font-size="${params.fontPx}" font-weight="700" fill="${params.color}" font-family="Arial, Helvetica, sans-serif">${body}</text>`;
+      const fgPath = svgTextPath({
+        text: cleanLine,
+        x,
+        y,
+        fontSize: params.fontPx,
+        fontWeight: 700,
+        fill: params.color,
+        anchor,
+      });
+      return `${shadowPath}${fgPath}`;
     })
+    .filter(Boolean)
     .join("\n");
 
-  const svg = `<svg width="${params.width}" height="${params.height}" xmlns="http://www.w3.org/2000/svg">${texts}</svg>`;
+  const svg = `<svg width="${params.width}" height="${params.height}" xmlns="http://www.w3.org/2000/svg">${paths}</svg>`;
   return sharp(Buffer.from(svg)).png().toBuffer();
 }
 
@@ -144,12 +192,30 @@ export async function renderCtaPill(params: {
   bg: string;
   fg?: string;
 }): Promise<Buffer> {
+  assertBundledFontsAvailable();
   const fg = params.fg ?? "#FFFFFF";
-  const font = Math.min(28, Math.max(18, Math.floor(params.height * 0.42)));
+  const cleanLabel = sanitizeOverlayTextForBundledFont(params.label);
+  const startFont = Math.min(28, Math.max(18, Math.floor(params.height * 0.42)));
+  const fitted = fitFontSizeToWidth({
+    text: cleanLabel,
+    maxWidthPx: Math.max(40, params.width - 32),
+    startFontPx: startFont,
+    minFontPx: 14,
+    fontWeight: 700,
+  });
   const r = Math.min(params.height / 2, 28);
+  const labelPath = svgTextPath({
+    text: cleanLabel,
+    x: params.width / 2,
+    y: params.height * 0.66,
+    fontSize: fitted.fontSize,
+    fontWeight: 700,
+    fill: fg,
+    anchor: "middle",
+  });
   const svg = `<svg width="${params.width}" height="${params.height}" xmlns="http://www.w3.org/2000/svg">
   <rect x="0" y="0" width="${params.width}" height="${params.height}" rx="${r}" ry="${r}" fill="${params.bg}"/>
-  <text x="${params.width / 2}" y="${params.height * 0.66}" text-anchor="middle" font-size="${font}" font-weight="700" fill="${fg}" font-family="Arial, Helvetica, sans-serif">${escapeSvgText(params.label)}</text>
+  ${labelPath}
 </svg>`;
   return sharp(Buffer.from(svg)).png().toBuffer();
 }

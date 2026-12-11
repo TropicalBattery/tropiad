@@ -20,6 +20,8 @@ export type LayoutGeometry = {
   backgroundStyle: BackgroundStyleId;
   /** When true, treat as typographic brand campaign (no fake lifestyle photo). */
   typographicCampaign?: boolean;
+  /** When true, copy is framed cleanly over a full-bleed photo without a product column. */
+  photoOverlayMode?: boolean;
   textOnLight?: boolean;
 };
 
@@ -33,11 +35,17 @@ export function resolveLayoutGeometry(params: {
   aspectRatio: AspectRatio;
   variationSeed?: number;
   backgroundOverride?: BackgroundStyleId;
+  /** Explicit false when composing without a product cutout so layouts do not leave an empty product column. */
+  hasProduct?: boolean;
+  /** True when compositing over a full-bleed photographic background plate. */
+  hasPhotographicBackground?: boolean;
 }): LayoutGeometry {
   const { width, height } = ASPECT_DIMENSIONS[params.aspectRatio];
   const t = designTokensFor(params.aspectRatio);
   const seed = clampSeed(params.variationSeed);
   const productLeft = seed < 0.55;
+  const hasProduct = params.hasProduct !== false;
+  const hasPhotoBg = Boolean(params.hasPhotographicBackground);
 
   const logo: Rect = {
     x: t.safeLeft,
@@ -126,6 +134,130 @@ export function resolveLayoutGeometry(params: {
       factPanel: null,
       backgroundStyle: baseBg,
       typographicCampaign: true,
+      photoOverlayMode: hasPhotoBg,
+    };
+  }
+
+  // Full-bleed photographic overlay mode (freeform AI scene with no product cutout):
+  // Frame copy cleanly in the upper safe zone + bottom-left CTA so the central
+  // photographic subject (vehicles, drivers, road) stays completely unobstructed
+  // and no empty product-column split or mid-frame vertical scrim ever appears.
+  if (hasPhotoBg && !hasProduct) {
+    const isWide = params.aspectRatio === "16:9";
+    const isTall = params.aspectRatio === "9:16";
+    const copyW = isWide
+      ? Math.round(width * 0.6)
+      : width - t.safeLeft - t.safeRight;
+    const headlineY = isWide
+      ? t.safeTop + t.logoMaxHeight + Math.round(t.gutter * 1.15)
+      : isTall
+        ? t.safeTop + t.logoMaxHeight + Math.round(t.gutter * 1.3)
+        : t.safeTop + t.logoMaxHeight + Math.round(t.gutter * 0.9);
+    const headlineH = isWide
+      ? Math.round(height * 0.24)
+      : isTall
+        ? Math.round(height * 0.16)
+        : Math.round(height * 0.18);
+    const supportingH = isWide
+      ? Math.round(height * 0.12)
+      : Math.round(height * 0.09);
+    const ctaH = isWide
+      ? Math.round(height * 0.095)
+      : isTall
+        ? Math.round(height * 0.055)
+        : Math.round(height * 0.068);
+    const ctaW = isWide
+      ? Math.round(width * 0.32)
+      : isTall
+        ? Math.round(width * 0.56)
+        : Math.round(width * 0.44);
+
+    return {
+      layoutId: params.layoutId,
+      canvas: { width, height },
+      product: null,
+      logo,
+      headline: {
+        x: t.safeLeft,
+        y: headlineY,
+        w: copyW,
+        h: headlineH,
+      },
+      supporting: {
+        x: t.safeLeft,
+        y: headlineY + headlineH + Math.round(t.gutter * 0.5),
+        w: isWide ? Math.round(width * 0.54) : Math.round(copyW * 0.88),
+        h: supportingH,
+      },
+      cta: {
+        x: t.safeLeft,
+        y: height - t.safeBottom - ctaH,
+        w: ctaW,
+        h: ctaH,
+      },
+      factPanel: null,
+      backgroundStyle: baseBg,
+      photoOverlayMode: true,
+    };
+  }
+
+  // Non-product programmatic layouts (e.g. carousel seasonal slides or facts-backed B2B):
+  // Never reserve a 40-50% empty product column when no product image exists.
+  if (
+    !hasProduct &&
+    (params.layoutId === "seasonal_campaign" ||
+      params.layoutId === "technical_highlight")
+  ) {
+    const fullW = width - t.safeLeft - t.safeRight;
+    const headlineY = t.safeTop + t.logoMaxHeight + Math.round(t.gutter * 1.4);
+    const headlineH = Math.round(height * 0.22);
+    const supportingY = headlineY + headlineH + t.gutter;
+    const supportingH = Math.round(height * 0.12);
+    const ctaH = Math.round(height * (params.aspectRatio === "16:9" ? 0.095 : 0.072));
+    const ctaW = Math.round(width * (params.aspectRatio === "16:9" ? 0.32 : 0.44));
+    const ctaY = height - t.safeBottom - ctaH;
+    const factPanel =
+      params.layoutId === "technical_highlight"
+        ? {
+            x: t.safeLeft,
+            y: supportingY + supportingH + Math.round(t.gutter * 0.6),
+            w: fullW,
+            h: Math.max(
+              Math.round(height * 0.16),
+              ctaY - (supportingY + supportingH) - t.gutter * 2
+            ),
+          }
+        : null;
+
+    return {
+      layoutId: params.layoutId,
+      canvas: { width, height },
+      product: null,
+      logo,
+      headline: {
+        x: t.safeLeft,
+        y: headlineY,
+        w: fullW,
+        h: headlineH,
+      },
+      supporting: {
+        x: t.safeLeft,
+        y: supportingY,
+        w: Math.round(fullW * 0.85),
+        h: supportingH,
+      },
+      cta: {
+        x: t.safeLeft,
+        y: ctaY,
+        w: ctaW,
+        h: ctaH,
+      },
+      factPanel,
+      backgroundStyle: baseBg,
+      textOnLight:
+        baseBg === "clean_light_studio" ||
+        baseBg === "minimal_editorial" ||
+        baseBg === "warm_retail",
     };
   }
 

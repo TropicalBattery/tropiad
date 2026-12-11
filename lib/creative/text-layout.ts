@@ -1,9 +1,7 @@
-import { FONT_STACK } from "@/lib/creative/design-tokens";
-import { escapeSvgText } from "@/lib/creative/svg";
-
-/** Approximate glyph width factor for sans-serif caps/mixed advertising type.
- * Slightly conservative so wrapped lines do not clip the canvas edge. */
-const AVG_CHAR_FACTOR = 0.58;
+import {
+  measureFontTextWidth,
+  svgTextPathBlock,
+} from "@/lib/creative/fonts";
 
 export type TextBlock = {
   lines: string[];
@@ -15,14 +13,15 @@ export type TextBlock = {
   truncated?: boolean;
 };
 
-export function measureTextWidth(text: string, fontSize: number): number {
-  // Slightly heavier for uppercase / bold headlines.
-  const upperRatio =
-    text.length === 0
-      ? 0
-      : text.split("").filter((c) => c >= "A" && c <= "Z").length / text.length;
-  const factor = AVG_CHAR_FACTOR + upperRatio * 0.08;
-  return Math.ceil(text.length * fontSize * factor);
+/**
+ * Exact TrueType glyph advance width from the bundled Roboto font.
+ */
+export function measureTextWidth(
+  text: string,
+  fontSize: number,
+  fontWeight: number | string = 700
+): number {
+  return measureFontTextWidth(text, fontSize, fontWeight);
 }
 
 export function layoutWrappedText(params: {
@@ -31,8 +30,10 @@ export function layoutWrappedText(params: {
   fontSize: number;
   lineHeight: number;
   maxLines: number;
+  fontWeight?: number | string;
   allowEllipsis?: boolean;
 }): TextBlock {
+  const weight = params.fontWeight ?? 700;
   const words = params.text.trim().split(/\s+/).filter(Boolean);
   const lines: string[] = [];
   let current = "";
@@ -40,7 +41,7 @@ export function layoutWrappedText(params: {
 
   for (const word of words) {
     const candidate = current ? `${current} ${word}` : word;
-    if (measureTextWidth(candidate, params.fontSize) <= params.maxWidth) {
+    if (measureTextWidth(candidate, params.fontSize, weight) <= params.maxWidth) {
       current = candidate;
       continue;
     }
@@ -70,14 +71,9 @@ export function layoutWrappedText(params: {
     }
   }
 
-  // When ellipsis is forbidden, keep full last line content that already fits.
-  if (params.allowEllipsis === false && truncated) {
-    // Leave lines as complete words that fit; caller should flag for revision.
-  }
-
   const width = Math.max(
     0,
-    ...lines.map((line) => measureTextWidth(line, params.fontSize))
+    ...lines.map((line) => measureTextWidth(line, params.fontSize, weight))
   );
   const height = Math.ceil(
     lines.length * params.fontSize * params.lineHeight
@@ -101,6 +97,7 @@ export function shrinkToFit(params: {
   minFontSize: number;
   lineHeight: number;
   maxLines: number;
+  fontWeight?: number | string;
   allowEllipsis?: boolean;
 }): TextBlock {
   let size = params.fontSize;
@@ -110,6 +107,7 @@ export function shrinkToFit(params: {
     fontSize: size,
     lineHeight: params.lineHeight,
     maxLines: params.maxLines,
+    fontWeight: params.fontWeight,
     allowEllipsis: params.allowEllipsis,
   });
   while (
@@ -125,6 +123,7 @@ export function shrinkToFit(params: {
       fontSize: size,
       lineHeight: params.lineHeight,
       maxLines: params.maxLines,
+      fontWeight: params.fontWeight,
       allowEllipsis: params.allowEllipsis,
     });
     if (size <= params.minFontSize) break;
@@ -132,6 +131,10 @@ export function shrinkToFit(params: {
   return block;
 }
 
+/**
+ * Render a wrapped text block as pure SVG `<path>` outlines using bundled
+ * Roboto fonts (deterministic across Windows, macOS, and Vercel Linux).
+ */
 export function svgTextBlock(params: {
   x: number;
   y: number;
@@ -139,23 +142,19 @@ export function svgTextBlock(params: {
   fill: string;
   fontWeight?: number | string;
   anchor?: "start" | "middle" | "end";
+  shadowOnLightText?: boolean;
 }): string {
-  const anchor = params.anchor ?? "start";
-  const weight = params.fontWeight ?? 700;
-  const tspans = params.block.lines
-    .map((line, index) => {
-      const dy =
-        index === 0
-          ? 0
-          : Math.round(params.block.fontSize * params.block.lineHeight);
-      return `<tspan x="${params.x}" dy="${dy}">${escapeSvgText(line)}</tspan>`;
-    })
-    .join("");
-  const stroke =
-    params.fill === "#FFFFFF" || params.fill === "#fff"
-      ? ` stroke="rgba(0,0,0,0.45)" stroke-width="${Math.max(1, Math.round(params.block.fontSize * 0.04))}" paint-order="stroke fill"`
-      : "";
-  return `<text x="${params.x}" y="${params.y}" text-anchor="${anchor}" fill="${params.fill}"${stroke} font-family="${FONT_STACK}" font-size="${params.block.fontSize}" font-weight="${weight}">${tspans}</text>`;
+  return svgTextPathBlock({
+    x: params.x,
+    y: params.y,
+    lines: params.block.lines,
+    fontSize: params.block.fontSize,
+    lineHeight: params.block.lineHeight,
+    fill: params.fill,
+    fontWeight: params.fontWeight ?? 700,
+    anchor: params.anchor ?? "start",
+    shadowOnLightText: params.shadowOnLightText,
+  });
 }
 
 export type RectBox = { x: number; y: number; w: number; h: number };

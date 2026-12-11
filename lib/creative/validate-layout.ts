@@ -2,6 +2,7 @@ import {
   containsInternalCopy,
   type DesignTokens,
 } from "@/lib/creative/design-tokens";
+import { verifyGlyphCoverage } from "@/lib/creative/fonts";
 import type { LayoutGeometry } from "@/lib/creative/layouts";
 import {
   rectInsideCanvas,
@@ -38,6 +39,8 @@ export function validateCompositionLayout(params: {
   productScaleRatio?: number | null;
   paddingRatio?: number | null;
   hasLogo: boolean;
+  hasBackgroundImage?: boolean;
+  hasProduct?: boolean;
   ctaTextWidth?: number | null;
   ctaFontSize?: number | null;
   headlineWordCount?: number | null;
@@ -251,9 +254,63 @@ export function validateCompositionLayout(params: {
     }
   }
 
+  // Verify every customer-facing text element has complete glyph coverage in
+  // the bundled Roboto font (never allow silent .notdef tofu substitution).
+  const glyphChecks: Array<{ label: string; text: string | null | undefined; weight: number }> = [
+    { label: "headline", text: params.headlineText, weight: 800 },
+    { label: "supporting copy", text: params.supportingText, weight: 500 },
+    { label: "CTA", text: params.callToAction, weight: 700 },
+    ...(params.facts ?? []).map((fact, idx) => ({
+      label: `fact ${idx + 1}`,
+      text: fact,
+      weight: 500,
+    })),
+  ];
+  for (const item of glyphChecks) {
+    if (!item.text) continue;
+    const coverage = verifyGlyphCoverage(item.text, item.weight);
+    if (!coverage.ok) {
+      issues.push({
+        code: "missing_font_glyphs",
+        severity: "error",
+        message: `Bundled font is missing glyphs in ${item.label}: ${coverage.missingChars.map((c) => JSON.stringify(c)).join(", ")}`,
+      });
+    }
+  }
+
+  // Required visual-asset completeness: a product-hero layout without a product
+  // photograph, photographic background plate, or structured multi-point facts
+  // produces an empty commercial void and must fail validation loudly.
+  const hasProduct = params.hasProduct ?? Boolean(p.product);
+  const hasBg = Boolean(params.hasBackgroundImage);
+  const factCount = (params.facts ?? []).filter(Boolean).length;
+  const isProductHeroLayout =
+    params.geometry.layoutId === "product_spotlight" ||
+    params.geometry.layoutId === "technical_highlight";
+
+  if (isProductHeroLayout && !hasProduct && !hasBg && factCount < 2) {
+    issues.push({
+      code: "missing_required_visual_asset",
+      severity: "error",
+      message: `Layout "${params.geometry.layoutId}" requires a verified product photograph, photographic background plate, or structured infographic facts; refusing empty-canvas composition.`,
+    });
+  }
+
+  if (
+    params.geometry.layoutId === "educational_graphic" &&
+    !hasProduct &&
+    !hasBg &&
+    factCount === 0
+  ) {
+    issues.push({
+      code: "missing_required_visual_asset",
+      severity: "error",
+      message:
+        "Educational graphic layout requires structured tip/fact points or a photographic background plate.",
+    });
+  }
+
   // Sparse composition: large canvas with almost no anchored content.
-  // Typography-led layouts can be intentionally open; treat as warning unless
-  // a product-hero layout is missing its product entirely.
   const occupied = [p.logo, p.product, p.headline, p.supporting, p.cta, p.facts]
     .filter((box): box is RectBox => Boolean(box))
     .reduce((sum, box) => sum + box.w * box.h, 0);
@@ -261,15 +318,13 @@ export function validateCompositionLayout(params: {
   if (
     occupancy > 0 &&
     occupancy < 0.12 &&
-    !p.product &&
+    !hasProduct &&
+    !hasBg &&
     params.geometry.layoutId !== "lifestyle_awareness"
   ) {
-    const productHeroMissing =
-      params.geometry.layoutId === "product_spotlight" ||
-      params.geometry.layoutId === "technical_highlight";
     issues.push({
       code: "sparse_composition",
-      severity: productHeroMissing ? "error" : "warning",
+      severity: isProductHeroLayout ? "error" : "warning",
       message: `Composition fills only ${(occupancy * 100).toFixed(1)}% of the canvas without a product hero.`,
     });
   }

@@ -3,10 +3,38 @@ import sharp from "sharp";
 import { renderBackgroundSvg, type BackgroundStyleId } from "@/lib/creative/backgrounds";
 import {
   designTokensFor,
-  FONT_STACK,
   sanitizePublicCopy,
   stripUnverifiedMarketingClaims,
 } from "@/lib/creative/design-tokens";
+import {
+  assertBundledFontsAvailable,
+  svgTextPath,
+} from "@/lib/creative/fonts";
+import { resolveLayoutGeometry } from "@/lib/creative/layouts";
+import { fitInside, trimProductBuffer } from "@/lib/creative/product-trim";
+import {
+  measureTextWidth,
+  shrinkToFit,
+  svgTextBlock,
+  type RectBox,
+} from "@/lib/creative/text-layout";
+import {
+  validateCompositionLayout,
+  type LayoutValidationIssue,
+} from "@/lib/creative/validate-layout";
+import {
+  renderMiniIconSvg,
+  selectMiniIconForTip,
+} from "@/lib/creative/visual-elements";
+import {
+  buildExpectedTextRegions,
+  validateRenderedArtwork,
+} from "@/lib/creative/validate-output";
+import type {
+  CompositionRequest,
+  CompositionResult,
+  LayoutId,
+} from "@/lib/creative/types";
 
 function wordCount(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
@@ -38,24 +66,6 @@ function shortenArtworkCta(text: string | null): string | null {
   if (words.length <= 5) return trimmed;
   return words.slice(0, 5).join(" ");
 }
-import { resolveLayoutGeometry } from "@/lib/creative/layouts";
-import { fitInside, trimProductBuffer } from "@/lib/creative/product-trim";
-import {
-  measureTextWidth,
-  shrinkToFit,
-  svgTextBlock,
-  type RectBox,
-} from "@/lib/creative/text-layout";
-import {
-  validateCompositionLayout,
-  type LayoutValidationIssue,
-} from "@/lib/creative/validate-layout";
-import { escapeSvgText } from "@/lib/creative/svg";
-import type {
-  CompositionRequest,
-  CompositionResult,
-  LayoutId,
-} from "@/lib/creative/types";
 
 export type ComposeAdvertisementResult = CompositionResult & {
   warnings: LayoutValidationIssue[];
@@ -115,7 +125,7 @@ function eduIconsSvg(
   tips: string[],
   canvasWidth: number,
   canvasHeight: number
-): string {
+): { chrome: string; text: string } {
   const items = tips.slice(0, 3);
   const rowH = Math.floor(panel.h / Math.max(1, items.length));
   const iconR = Math.min(22, Math.max(14, Math.round(rowH * 0.28)));
@@ -124,39 +134,58 @@ function eduIconsSvg(
     72,
     Math.min(panel.w - (textX - panel.x) - 20, canvasWidth - textX - 36)
   );
-  return items
-    .map((tip, i) => {
-      const rowTop = panel.y + rowH * i;
-      const cy = rowTop + Math.round(rowH * 0.42);
-      if (cy > canvasHeight - 8) return "";
-      const cx = panel.x + iconR + 8;
-      const block = shrinkToFit({
-        text: tip,
-        maxWidth: maxTextW,
-        maxHeight: Math.max(28, rowH - 12),
-        fontSize: Math.min(24, Math.max(16, Math.round(rowH * 0.28))),
-        minFontSize: 14,
-        lineHeight: 1.15,
-        maxLines: 3,
-      });
-      const icon =
-        i === 0
-          ? `<circle cx="${cx}" cy="${cy}" r="${iconR}" fill="${primary}"/><path d="M${cx - 8} ${cy} l6 6 l10 -12" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`
-          : i === 1
-            ? `<rect x="${cx - iconR}" y="${cy - iconR}" width="${iconR * 2}" height="${iconR * 2}" rx="8" fill="${accent}"/><text x="${cx}" y="${cy + 6}" text-anchor="middle" fill="#fff" font-size="${Math.max(14, iconR)}" font-family="${FONT_STACK}" font-weight="700">${i + 1}</text>`
-            : `<circle cx="${cx}" cy="${cy}" r="${iconR}" fill="#243041"/><text x="${cx}" y="${cy + 6}" text-anchor="middle" fill="#fff" font-size="${Math.max(14, iconR)}" font-family="${FONT_STACK}" font-weight="700">${i + 1}</text>`;
-      const textBlockH = block.height;
-      const textY =
-        cy - textBlockH / 2 + block.fontSize * 0.85;
-      return `${icon}${svgTextBlock({
+  const chromeParts: string[] = [];
+  const textParts: string[] = [];
+
+  items.forEach((tip, i) => {
+    const rowTop = panel.y + rowH * i;
+    const cardPadY = Math.max(6, Math.round(rowH * 0.08));
+    const cardH = Math.max(44, rowH - cardPadY * 2);
+    const cy = rowTop + Math.round(rowH * 0.5);
+    if (cy > canvasHeight - 8) return;
+    const cx = panel.x + iconR + 18;
+    const block = shrinkToFit({
+      text: tip,
+      maxWidth: maxTextW - 16,
+      maxHeight: Math.max(28, cardH - 14),
+      fontSize: Math.min(24, Math.max(16, Math.round(rowH * 0.27))),
+      minFontSize: 14,
+      lineHeight: 1.15,
+      maxLines: 3,
+      fontWeight: 500,
+    });
+
+    const badgeFill = i === 0 ? primary : i === 1 ? "#1E293B" : "#182232";
+    const badgeStroke = i === 0 ? primary : i === 1 ? accent : "#38BDF8";
+    const iconStroke = i === 0 ? "#FFFFFF" : badgeStroke;
+    const iconKind = selectMiniIconForTip(tip, i);
+
+    chromeParts.push(
+      `<rect x="${panel.x}" y="${rowTop + cardPadY}" width="${panel.w}" height="${cardH}" rx="16" fill="#151C28" fill-opacity="0.9" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="1.5"/>`,
+      `<circle cx="${cx}" cy="${cy}" r="${iconR}" fill="${badgeFill}" stroke="${badgeStroke}" stroke-opacity="0.7" stroke-width="2"/>`,
+      renderMiniIconSvg({
+        kind: iconKind,
+        cx,
+        cy,
+        r: iconR,
+        stroke: iconStroke,
+      })
+    );
+
+    const textBlockH = block.height;
+    const textY = cy - textBlockH / 2 + block.fontSize * 0.85;
+    textParts.push(
+      svgTextBlock({
         x: textX,
         y: Math.max(rowTop + block.fontSize, textY),
         block,
         fill: "#F8FAFC",
-        fontWeight: 600,
-      })}`;
-    })
-    .join("");
+        fontWeight: 500,
+      })
+    );
+  });
+
+  return { chrome: chromeParts.join(""), text: textParts.join("") };
 }
 
 export async function composeAdvertisement(
@@ -167,6 +196,9 @@ export async function composeAdvertisement(
     backgroundImageBuffer?: Buffer | null;
   }
 ): Promise<ComposeAdvertisementResult> {
+  // Fail fast if bundled Roboto font assets are missing or unreadable.
+  assertBundledFontsAvailable();
+
   const tokens = designTokensFor(request.aspectRatio);
   let backgroundOverride = request.backgroundOverride;
 
@@ -201,7 +233,11 @@ export async function composeAdvertisement(
       hasTransparency: request.product.hasTransparency,
       mimeType: request.product.mimeType,
     });
-    if (trimmedProduct.preferLightLayout && !backgroundOverride && !request.backgroundImageBuffer) {
+    if (
+      trimmedProduct.preferLightLayout &&
+      !backgroundOverride &&
+      !request.backgroundImageBuffer
+    ) {
       backgroundOverride = "clean_light_studio";
     }
   }
@@ -211,6 +247,8 @@ export async function composeAdvertisement(
     aspectRatio: request.aspectRatio,
     variationSeed: request.variationSeed,
     backgroundOverride,
+    hasProduct: Boolean(request.product),
+    hasPhotographicBackground: Boolean(request.backgroundImageBuffer),
   });
   const { width, height } = geometry.canvas;
 
@@ -233,14 +271,14 @@ export async function composeAdvertisement(
     for (let i = 0; i < stats.length; i += 3) {
       sum += 0.2126 * stats[i] + 0.7152 * stats[i + 1] + 0.0722 * stats[i + 2];
     }
-    plateIsLight = sum / (stats.length / 3) > 160;
+    plateIsLight = sum / (stats.length / 3) > 165;
   }
 
   const textOnLight = plateBuffer
     ? plateIsLight
     : Boolean(geometry.textOnLight);
   const textFill = textOnLight ? "#111111" : "#FFFFFF";
-  const mutedFill = textOnLight ? "#374151" : "rgba(255,255,255,0.9)";
+  const mutedFill = textOnLight ? "#374151" : "rgba(255,255,255,0.92)";
 
   const background =
     plateBuffer ??
@@ -256,7 +294,7 @@ export async function composeAdvertisement(
 
   const composites: Array<{ input: Buffer; left: number; top: number }> = [];
 
-  // Localized scrims for readable overlays — lifestyle uses soft radial only (no grey band).
+  // Smooth full-width scrims for readable photo overlays — never a hard mid-frame vertical box.
   if (plateBuffer) {
     const lifestyle = request.layoutId === "lifestyle_awareness";
     if (lifestyle) {
@@ -264,9 +302,9 @@ export async function composeAdvertisement(
       const hy = geometry.headline.y + geometry.headline.h * 0.45;
       const scrimSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
         <defs>
-          <radialGradient id="copyGlow" cx="${(hx / width) * 100}%" cy="${(hy / height) * 100}%" r="42%">
-            <stop offset="0%" stop-color="#000000" stop-opacity="0.45"/>
-            <stop offset="55%" stop-color="#000000" stop-opacity="0.16"/>
+          <radialGradient id="copyGlow" cx="${(hx / width) * 100}%" cy="${(hy / height) * 100}%" r="44%">
+            <stop offset="0%" stop-color="#000000" stop-opacity="0.48"/>
+            <stop offset="55%" stop-color="#000000" stop-opacity="0.18"/>
             <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
           </radialGradient>
           <radialGradient id="logoGlow" cx="88%" cy="92%" r="22%">
@@ -284,6 +322,7 @@ export async function composeAdvertisement(
       });
     } else if (
       request.layoutId === "product_spotlight" &&
+      request.product &&
       plateIsLight &&
       geometry.supporting
     ) {
@@ -309,30 +348,44 @@ export async function composeAdvertisement(
         top: 0,
       });
     } else {
-      const headlineBand = Math.max(
-        160,
-        Math.round(geometry.headline.y + geometry.headline.h + 36)
+      const scrimColor = plateIsLight ? "#ffffff" : "#000000";
+      const copyBottom =
+        (geometry.supporting
+          ? geometry.supporting.y + geometry.supporting.h
+          : geometry.headline.y + geometry.headline.h) + 64;
+      const topBandH = Math.min(
+        Math.round(height * 0.58),
+        Math.max(Math.round(height * 0.34), copyBottom)
       );
-      const leftPad = Math.max(0, geometry.headline.x - 24);
-      const copyWidth = Math.min(
-        width - leftPad,
-        Math.max(geometry.headline.w, geometry.supporting?.w ?? 0) + 64
-      );
-      const bottomH = Math.round(height * 0.22);
+      const bottomBandH = Math.round(height * 0.24);
+      const sideScrim =
+        geometry.photoOverlayMode && request.aspectRatio === "16:9"
+          ? `<linearGradient id="sideScrim" x1="0" y1="0" x2="1" y2="0">
+               <stop offset="0%" stop-color="${scrimColor}" stop-opacity="${plateIsLight ? 0.68 : 0.62}"/>
+               <stop offset="52%" stop-color="${scrimColor}" stop-opacity="${plateIsLight ? 0.32 : 0.32}"/>
+               <stop offset="82%" stop-color="${scrimColor}" stop-opacity="0"/>
+             </linearGradient>`
+          : "";
+      const sideRect = sideScrim
+        ? `<rect x="0" y="0" width="${width}" height="${height}" fill="url(#sideScrim)"/>`
+        : "";
       const scrimSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
         <defs>
           <linearGradient id="topScrim" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="${plateIsLight ? 0.7 : 0.58}"/>
-            <stop offset="65%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="${plateIsLight ? 0.22 : 0.18}"/>
-            <stop offset="100%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="0"/>
+            <stop offset="0%" stop-color="${scrimColor}" stop-opacity="${plateIsLight ? 0.72 : 0.64}"/>
+            <stop offset="58%" stop-color="${scrimColor}" stop-opacity="${plateIsLight ? 0.36 : 0.34}"/>
+            <stop offset="100%" stop-color="${scrimColor}" stop-opacity="0"/>
           </linearGradient>
           <linearGradient id="bottomScrim" x1="0" y1="1" x2="0" y2="0">
-            <stop offset="0%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="${plateIsLight ? 0.45 : 0.42}"/>
-            <stop offset="100%" stop-color="${plateIsLight ? "#ffffff" : "#000000"}" stop-opacity="0"/>
+            <stop offset="0%" stop-color="${scrimColor}" stop-opacity="${plateIsLight ? 0.52 : 0.52}"/>
+            <stop offset="65%" stop-color="${scrimColor}" stop-opacity="${plateIsLight ? 0.18 : 0.18}"/>
+            <stop offset="100%" stop-color="${scrimColor}" stop-opacity="0"/>
           </linearGradient>
+          ${sideScrim}
         </defs>
-        <rect x="${leftPad}" y="0" width="${copyWidth}" height="${headlineBand}" fill="url(#topScrim)"/>
-        <rect x="0" y="${height - bottomH}" width="${width}" height="${bottomH}" fill="url(#bottomScrim)"/>
+        ${sideRect}
+        <rect x="0" y="0" width="${width}" height="${topBandH}" fill="url(#topScrim)"/>
+        <rect x="0" y="${height - bottomBandH}" width="${width}" height="${bottomBandH}" fill="url(#bottomScrim)"/>
       </svg>`);
       composites.push({
         input: await sharp(scrimSvg).png().toBuffer(),
@@ -341,6 +394,7 @@ export async function composeAdvertisement(
       });
     }
   }
+
   let productBox: RectBox | null = null;
   let productScaleRatio: number | null = null;
   let paddingRatio: number | null = null;
@@ -406,7 +460,14 @@ export async function composeAdvertisement(
     // Keep product fully inside the canvas after panel padding / slot overshoot.
     const maxW = Math.max(32, width - tokens.gutter);
     const maxH = Math.max(32, height - tokens.gutter);
-    if (fw > maxW || fh > maxH || left < 0 || top < 0 || left + fw > width || top + fh > height) {
+    if (
+      fw > maxW ||
+      fh > maxH ||
+      left < 0 ||
+      top < 0 ||
+      left + fw > width ||
+      top + fh > height
+    ) {
       const roomW = Math.max(32, Math.min(maxW, geometry.product.w));
       const roomH = Math.max(
         32,
@@ -499,6 +560,7 @@ export async function composeAdvertisement(
     minFontSize: Math.max(18, tokens.minHeadlineSize - 4),
     lineHeight: tokens.headlineLineHeight,
     maxLines: request.aspectRatio === "9:16" ? 5 : 4,
+    fontWeight: 800,
     allowEllipsis: false,
   });
 
@@ -538,17 +600,19 @@ export async function composeAdvertisement(
         lineHeight: tokens.supportingLineHeight,
         maxLines:
           geometry.layoutId === "technical_highlight" && facts.length > 0 ? 2 : 3,
+        fontWeight: 500,
       })
     : null;
 
-  // product_spotlight supporting sits in a lower slot (above CTA) to clear
-  // mid-plate props; other layouts stack under the measured headline.
+  // Stack supporting cleanly beneath the measured headline (compact gap on photo overlays).
   const stackedSupportingY =
-    headlineBox.y + headlineBox.h + tokens.gutter;
-  const slotSupportingY =
-    geometry.supporting?.y ?? stackedSupportingY;
-  // product_spotlight uses a cream copy panel over mid-plate props; stack under headline.
-  const supportingY = Math.max(slotSupportingY, stackedSupportingY);
+    headlineBox.y +
+    headlineBox.h +
+    (geometry.photoOverlayMode ? Math.round(tokens.gutter * 0.55) : tokens.gutter);
+  const slotSupportingY = geometry.supporting?.y ?? stackedSupportingY;
+  const supportingY = geometry.photoOverlayMode
+    ? stackedSupportingY
+    : Math.max(slotSupportingY, stackedSupportingY);
   const supportingBox: RectBox | null =
     supportingBlock && geometry.supporting
       ? {
@@ -563,8 +627,7 @@ export async function composeAdvertisement(
       : null;
 
   const factLineH = Math.round(tokens.factSize * 1.75);
-  const visibleFacts =
-    geometry.layoutId === "educational_graphic" ? facts.slice(0, 3) : facts.slice(0, 3);
+  const visibleFacts = facts.slice(0, 3);
 
   let factsBox: RectBox | null = null;
   if (geometry.factPanel && visibleFacts.length > 0) {
@@ -572,7 +635,8 @@ export async function composeAdvertisement(
       const factsY = supportingBox
         ? supportingBox.y + supportingBox.h + tokens.gutter
         : geometry.factPanel.y;
-      const reserveCta = cta && geometry.cta ? Math.round(height * 0.1) : tokens.safeBottom;
+      const reserveCta =
+        cta && geometry.cta ? Math.round(height * 0.1) : tokens.safeBottom;
       const availableH = Math.max(
         64,
         height - reserveCta - factsY - tokens.gutter
@@ -580,8 +644,15 @@ export async function composeAdvertisement(
       factsBox = {
         x: geometry.factPanel.x,
         y: factsY,
-        w: Math.min(geometry.factPanel.w, width - geometry.factPanel.x - tokens.safeRight),
-        h: Math.min(geometry.factPanel.h, availableH, height - factsY - tokens.safeBottom),
+        w: Math.min(
+          geometry.factPanel.w,
+          width - geometry.factPanel.x - tokens.safeRight
+        ),
+        h: Math.min(
+          geometry.factPanel.h,
+          availableH,
+          height - factsY - tokens.safeBottom
+        ),
       };
     } else {
       const factsY = supportingBox
@@ -594,7 +665,10 @@ export async function composeAdvertisement(
       factsBox = {
         x: geometry.factPanel.x,
         y: factsY,
-        w: Math.min(geometry.factPanel.w, width - geometry.factPanel.x - tokens.safeRight),
+        w: Math.min(
+          geometry.factPanel.w,
+          width - geometry.factPanel.x - tokens.safeRight
+        ),
         h: Math.max(0, factsH),
       };
     }
@@ -607,12 +681,13 @@ export async function composeAdvertisement(
   if (ctaLabel && geometry.cta) {
     const maxCtaW = geometry.cta.w;
     while (
-      measureTextWidth(ctaLabel, ctaFontSize) + tokens.ctaPadX * 2 > maxCtaW &&
+      measureTextWidth(ctaLabel, ctaFontSize, 700) + tokens.ctaPadX * 2 >
+        maxCtaW &&
       ctaFontSize > Math.max(14, tokens.minSupportingSize)
     ) {
       ctaFontSize -= 1;
     }
-    ctaTextWidth = measureTextWidth(ctaLabel, ctaFontSize);
+    ctaTextWidth = measureTextWidth(ctaLabel, ctaFontSize, 700);
     const ctaW = Math.min(
       maxCtaW,
       Math.max(ctaTextWidth + tokens.ctaPadX * 2, Math.round(maxCtaW * 0.35))
@@ -644,83 +719,8 @@ export async function composeAdvertisement(
     };
   }
 
-  // If logo missing, render company name once as wordmark fallback (never when logo exists).
-  const logoFallback =
-    !request.logoBuffer
-      ? `<text x="${geometry.logo.x}" y="${geometry.logo.y + geometry.logo.h * 0.7}" fill="${textFill}" font-family="${FONT_STACK}" font-size="${Math.round(tokens.supportingSize * 1.15)}" font-weight="800">${escapeSvgText(request.companyName)}</text>`
-      : "";
-
-  const supportingSvg =
-    supportingBlock && supportingBox
-      ? svgTextBlock({
-          x: supportingBox.x,
-          y: supportingBox.y + supportingBlock.fontSize,
-          block: supportingBlock,
-          fill: mutedFill,
-          fontWeight: 500,
-        })
-      : "";
-
-  const ctaSvg =
-    ctaBox && ctaLabel
-      ? `<rect x="${ctaBox.x}" y="${ctaBox.y}" width="${ctaBox.w}" height="${ctaBox.h}" rx="${Math.round(ctaBox.h / 2)}" fill="${request.brand.primary}"/>
-       <text x="${ctaBox.x + ctaBox.w / 2}" y="${ctaBox.y + ctaBox.h / 2 + ctaFontSize * 0.35}" text-anchor="middle" fill="#FFFFFF" font-family="${FONT_STACK}" font-size="${ctaFontSize}" font-weight="700">${escapeSvgText(ctaLabel)}</text>`
-      : "";
-
-  const factsSvg =
-    geometry.layoutId === "educational_graphic" && factsBox && visibleFacts.length
-      ? eduIconsSvg(
-          factsBox,
-          request.brand.accent,
-          request.brand.primary,
-          visibleFacts,
-          width,
-          height
-        )
-      : factsBox && visibleFacts.length
-        ? visibleFacts
-            .map((fact, i) => {
-              const block = shrinkToFit({
-                text: `• ${fact}`,
-                maxWidth: factsBox!.w,
-                maxHeight: factLineH,
-                fontSize: tokens.factSize,
-                minFontSize: Math.max(12, tokens.minSupportingSize - 2),
-                lineHeight: 1.15,
-                maxLines: 2,
-              });
-              const y =
-                factsBox!.y +
-                block.fontSize +
-                i * Math.max(factLineH, block.height + 6);
-              if (y > height - tokens.safeBottom) return "";
-              return svgTextBlock({
-                x: factsBox!.x,
-                y,
-                block,
-                fill: mutedFill,
-                fontWeight: 500,
-              });
-            })
-            .join("")
-        : "";
-
-  const overlay = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-    ${logoFallback}
-    ${svgTextBlock({
-      x: headlineBox.x,
-      y: headlineBox.y + headlineBlock.fontSize,
-      block: headlineBlock,
-      fill: textFill,
-      fontWeight: 800,
-    })}
-    ${supportingSvg}
-    ${factsSvg}
-    ${ctaSvg}
-  </svg>`);
-  composites.push({ input: overlay, left: 0, top: 0 });
-
-  const warnings = validateCompositionLayout({
+  // Validate pre-render layout, glyph coverage, and visual-asset completeness.
+  const preRenderIssues = validateCompositionLayout({
     geometry,
     tokens,
     placements: {
@@ -740,28 +740,195 @@ export async function composeAdvertisement(
     productScaleRatio,
     paddingRatio: productTrimSucceeded ? 0 : paddingRatio,
     hasLogo: Boolean(request.logoBuffer),
+    hasBackgroundImage: Boolean(plateBuffer),
+    hasProduct: Boolean(request.product),
     ctaTextWidth: ctaBox ? ctaTextWidth : null,
     ctaFontSize: ctaBox ? ctaFontSize : null,
     headlineWordCount: wordCount(headline),
   });
 
-  for (const issue of warnings) {
+  for (const issue of preRenderIssues) {
     console.warn(`[compose] ${issue.severity}: ${issue.message}`);
   }
 
-  const blocking = warnings.filter((w) => w.severity === "error");
-  if (blocking.length > 0) {
+  const preRenderBlocking = preRenderIssues.filter((w) => w.severity === "error");
+  if (preRenderBlocking.length > 0) {
     throw new Error(
-      `Composition layout failed validation: ${blocking
+      `Composition layout failed validation: ${preRenderBlocking
         .map((b) => b.message)
         .join("; ")}`
     );
   }
 
+  // Build pure-vector SVG overlays using bundled Roboto <path> outlines.
+  // Separate chrome (CTA pill rect, edu icons) from text paths so post-render
+  // validation can inspect exact rendered glyph height, coverage, and contrast.
+  const logoFallbackPath = !request.logoBuffer
+    ? svgTextPath({
+        text: request.companyName,
+        x: geometry.logo.x,
+        y: geometry.logo.y + Math.round(geometry.logo.h * 0.7),
+        fontSize: Math.round(tokens.supportingSize * 1.15),
+        fontWeight: 800,
+        fill: textFill,
+      })
+    : "";
+
+  const headlinePath = svgTextBlock({
+    x: headlineBox.x,
+    y: headlineBox.y + headlineBlock.fontSize,
+    block: headlineBlock,
+    fill: textFill,
+    fontWeight: 800,
+    shadowOnLightText: Boolean(plateBuffer),
+  });
+
+  const supportingPath =
+    supportingBlock && supportingBox
+      ? svgTextBlock({
+          x: supportingBox.x,
+          y: supportingBox.y + supportingBlock.fontSize,
+          block: supportingBlock,
+          fill: mutedFill,
+          fontWeight: 500,
+          shadowOnLightText: false,
+        })
+      : "";
+
+  const ctaChrome =
+    ctaBox && ctaLabel
+      ? `<rect x="${ctaBox.x}" y="${ctaBox.y}" width="${ctaBox.w}" height="${ctaBox.h}" rx="${Math.round(ctaBox.h / 2)}" fill="${request.brand.primary}"/>`
+      : "";
+
+  const ctaTextPath =
+    ctaBox && ctaLabel
+      ? svgTextPath({
+          text: ctaLabel,
+          x: ctaBox.x + ctaBox.w / 2,
+          y: ctaBox.y + ctaBox.h / 2 + ctaFontSize * 0.35,
+          fontSize: ctaFontSize,
+          fontWeight: 700,
+          fill: "#FFFFFF",
+          anchor: "middle",
+        })
+      : "";
+
+  let factsChrome = "";
+  let factsTextPath = "";
+  if (
+    geometry.layoutId === "educational_graphic" &&
+    factsBox &&
+    visibleFacts.length
+  ) {
+    const edu = eduIconsSvg(
+      factsBox,
+      request.brand.accent,
+      request.brand.primary,
+      visibleFacts,
+      width,
+      height
+    );
+    factsChrome = edu.chrome;
+    factsTextPath = edu.text;
+  } else if (factsBox && visibleFacts.length) {
+    factsTextPath = visibleFacts
+      .map((fact, i) => {
+        const block = shrinkToFit({
+          text: `• ${fact}`,
+          maxWidth: factsBox!.w,
+          maxHeight: factLineH,
+          fontSize: tokens.factSize,
+          minFontSize: Math.max(12, tokens.minSupportingSize - 2),
+          lineHeight: 1.15,
+          maxLines: 2,
+          fontWeight: 500,
+        });
+        const y =
+          factsBox!.y +
+          block.fontSize +
+          i * Math.max(factLineH, block.height + 6);
+        if (y > height - tokens.safeBottom) return "";
+        return svgTextBlock({
+          x: factsBox!.x,
+          y,
+          block,
+          fill: mutedFill,
+          fontWeight: 500,
+        });
+      })
+      .join("");
+  }
+
+  const chromeSvg =
+    ctaChrome || factsChrome
+      ? Buffer.from(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${factsChrome}${ctaChrome}</svg>`
+        )
+      : null;
+
+  const textSvg = Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+      ${logoFallbackPath}
+      ${headlinePath}
+      ${supportingPath}
+      ${factsTextPath}
+      ${ctaTextPath}
+    </svg>`
+  );
+
+  const textOverlayPng = await sharp(textSvg)
+    .png({ compressionLevel: 1 })
+    .toBuffer();
+
+  if (chromeSvg) {
+    composites.push({ input: chromeSvg, left: 0, top: 0 });
+  }
+  composites.push({ input: textOverlayPng, left: 0, top: 0 });
+
   const buffer = await sharp(background)
     .composite(composites)
     .jpeg({ quality: 92, mozjpeg: true })
     .toBuffer();
+
+  // Post-render pixel-level artwork quality validation (glyph presence, scale,
+  // contrast, output integrity, and empty-canvas rejection).
+  const postRenderIssues = await validateRenderedArtwork({
+    finalBuffer: buffer,
+    textOverlayPng,
+    expectedWidth: width,
+    expectedHeight: height,
+    layoutId: geometry.layoutId,
+    hasProduct: Boolean(request.product),
+    hasBackgroundImage: Boolean(plateBuffer),
+    factsCount: visibleFacts.length,
+    textRegions: buildExpectedTextRegions({
+      headlineText: headline,
+      headlineBox,
+      headlineBlock,
+      supportingText: supporting,
+      supportingBox,
+      supportingBlock,
+      ctaLabel,
+      ctaBox,
+      ctaFontSize: ctaBox ? ctaFontSize : null,
+    }),
+  });
+
+  const warnings = [...preRenderIssues, ...postRenderIssues];
+  for (const issue of postRenderIssues) {
+    console.warn(`[compose] ${issue.severity}: ${issue.message}`);
+  }
+
+  const postRenderBlocking = postRenderIssues.filter(
+    (w) => w.severity === "error"
+  );
+  if (postRenderBlocking.length > 0) {
+    throw new Error(
+      `Rendered artwork failed quality validation: ${postRenderBlocking
+        .map((b) => b.message)
+        .join("; ")}`
+    );
+  }
 
   const productionMode =
     request.product != null ? "protected_product" : "template_based";

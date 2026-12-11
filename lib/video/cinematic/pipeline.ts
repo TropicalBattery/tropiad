@@ -361,17 +361,27 @@ export async function runCinematicVideoPipeline(
   const existingClipsSucceeded = (input.existingMetrics?.clips ?? []).some(
     (c) => c.status === "succeeded" && (c.clipStoragePath || c.clipLocalPath)
   );
-  const revisionScope = input.editFeedback
-    ? classifyVideoRevisionScope(input.editFeedback, {
-        hasExistingClips: existingClipsSucceeded,
-        retryAuthorized: input.retryAuthorized,
-      })
-    : {
-        mode: input.existingMetrics?.revisionMode ?? ("full" as const),
-        reusesExistingFootage: false,
-        requiresNewKieCredits: true,
-        reason: "Standard cinematic production.",
-      };
+  const requestedReassemble =
+    input.existingMetrics?.revisionMode === "reassemble";
+  const revisionScope = requestedReassemble
+    ? {
+        mode: "reassemble" as const,
+        reusesExistingFootage: true,
+        requiresNewKieCredits: false,
+        reason:
+          "Zero-additional-cost reassembly from persisted storyboard, footage clips, narration, and licensed music.",
+      }
+    : input.editFeedback
+      ? classifyVideoRevisionScope(input.editFeedback, {
+          hasExistingClips: existingClipsSucceeded,
+          retryAuthorized: input.retryAuthorized,
+        })
+      : {
+          mode: input.existingMetrics?.revisionMode ?? ("full" as const),
+          reusesExistingFootage: false,
+          requiresNewKieCredits: true,
+          reason: "Standard cinematic production.",
+        };
 
   const metrics: CinematicJobMetrics = input.existingMetrics
     ? {
@@ -488,6 +498,11 @@ export async function runCinematicVideoPipeline(
     }
 
     if (!storyboard) {
+      if (revisionScope.mode === "reassemble") {
+        throw new Error(
+          "Zero-cost reassembly requires an existing persisted storyboard; refusing to invoke Claude."
+        );
+      }
       metrics.stage = "storyboard";
       await persist(null);
       const sbResult = await generateCinematicStoryboard(
@@ -565,6 +580,12 @@ export async function runCinematicVideoPipeline(
     const skipVideoGeneration =
       revisionScope.reusesExistingFootage &&
       clipPathsByScene.size >= aiScenes.length;
+
+    if (revisionScope.mode === "reassemble" && !skipVideoGeneration) {
+      throw new Error(
+        `Zero-cost reassembly requires all ${aiScenes.length} persisted video clips (found ${clipPathsByScene.size}); refusing to invoke paid footage providers.`
+      );
+    }
 
     if (!skipVideoGeneration) {
       // ------------------------------------------------------------------
@@ -829,6 +850,13 @@ export async function runCinematicVideoPipeline(
     const narrationWavByScene = new Map<number, string>();
     const shouldReuseNarration =
       revisionScope.mode !== "voiceover_only";
+    const reusedSourcePrefix = metrics.artifacts.reusedFootageFromJobId
+      ? defaultStoragePrefix(
+          input.companyId,
+          input.postId,
+          metrics.artifacts.reusedFootageFromJobId
+        )
+      : null;
 
     await withLeaseHeartbeat("narration", async () => {
       for (const scene of storyboard!.scenes) {
@@ -843,6 +871,17 @@ export async function runCinematicVideoPipeline(
           if (dl && fs.existsSync(localWav)) {
             narrationWavByScene.set(scene.scene_number, localWav);
             continue;
+          }
+          if (reusedSourcePrefix && reusedSourcePrefix !== storagePrefix) {
+            const sourceWavPath = `${reusedSourcePrefix}/audio/line-${scene.scene_number}.wav`;
+            const dlSource = await deps.artifactStore.downloadFile(
+              sourceWavPath,
+              localWav
+            );
+            if (dlSource && fs.existsSync(localWav)) {
+              narrationWavByScene.set(scene.scene_number, localWav);
+              continue;
+            }
           }
         }
 

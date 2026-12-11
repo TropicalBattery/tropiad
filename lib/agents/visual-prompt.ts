@@ -21,6 +21,8 @@ Never include brand names, logos, watermarks, text overlays, signage text, copyr
 
 Focus on the scene, setting, composition, camera angle, lighting, materials, mood, and color palette.
 
+The depicted subject, vehicle class, and environment MUST accurately match the marketing concept. For example: commercial fleet management or B2B logistics concepts must depict commercial vehicles (delivery vans, box trucks, service pickups) in a fleet yard, depot, or commercial route — never an unrelated passenger sedan; marine concepts must depict boats/marinas; solar/backup concepts must depict solar arrays or powered homes; consumer lifestyle concepts must reflect the specific everyday setting described.
+
 Leave clear negative space in the upper third and lower third for later programmatic logo, headline, and CTA overlays. Prefer subjects away from the extreme top and bottom edges. Do not place critical faces or product details where headline/CTA bands typically sit.
 
 Ensure physical realism appropriate to the subject matter. Avoid distorted objects, impossible geometry, broken reflections, fake or garbled text, extra or missing limbs on people, and unrealistic proportions. Apply common sense realism checks relevant to whatever the concept depicts.`;

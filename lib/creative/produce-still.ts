@@ -1,6 +1,7 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { BrandConfig } from "@/lib/supabase/types";
 import {
+  alignPhotographicPromptWithConcept,
   briefFromConceptFallback,
   defaultAspectRatio,
   defaultCreativeStyle,
@@ -23,10 +24,58 @@ import {
 } from "@/lib/creative/policy";
 import type {
   AspectRatio,
+  LayoutId,
   ProductionMode,
   StillMediaProvider,
 } from "@/lib/creative/types";
 import { ImageProviderError } from "@/lib/creative/image-providers/types";
+
+const PHOTOGRAPHIC_SCENE_CUE =
+  /\b(vehicle|vehicles|truck|trucks|van|vans|minibus|suv|car|cars|fleet|road|highway|driver|drivers|technician|mechanic|garage|depot|warehouse|yard|coastal|mountain|sunset|sunrise|golden hour|lifestyle|photo|photograph|candid|street|traffic|parish|family)\b/i;
+
+/**
+ * Determine whether a `template_based` creative brief with no authentic product
+ * photograph actually requires a photographic background plate instead of a
+ * plain SVG gradient (e.g. a product-hero layout without product/facts, or a
+ * brief whose visual_direction explicitly calls for real-world fleet/vehicle/lifestyle scenes).
+ */
+export function templateBriefRequiresPhotographicBackground(params: {
+  brief: CreativeBrief;
+  layoutId: LayoutId;
+  hasProduct: boolean;
+}): boolean {
+  if (params.hasProduct) return false;
+  const factsCount = (params.brief.verified_product_facts ?? []).filter(
+    (f) => f.trim().length > 0
+  ).length;
+
+  // Product-hero layouts without a product photo and without structured
+  // multi-point infographic facts cannot render as a plain dark template.
+  if (
+    (params.layoutId === "technical_highlight" ||
+      params.layoutId === "product_spotlight") &&
+    factsCount < 2
+  ) {
+    return true;
+  }
+
+  // Non-infographic template briefs whose visual direction explicitly asks
+  // for real-world scenes (vehicles, fleet yards, roads, drivers, etc.) should
+  // receive a real photographic plate rather than a plain gradient.
+  if (params.layoutId !== "educational_graphic") {
+    const direction = [
+      params.brief.visual_direction ?? "",
+      params.brief.background_description ?? "",
+    ]
+      .join(" ")
+      .trim();
+    if (direction && PHOTOGRAPHIC_SCENE_CUE.test(direction)) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 const POST_MEDIA_BUCKET = "post-media";
 
@@ -256,12 +305,43 @@ export async function produceStillAdvertisement(
   const aspectRatio = defaultAspectRatio(brief);
   const companyName = params.companyName?.trim() || "Tropical Battery";
 
+  // Guard against empty dark template compositions when a template_based brief
+  // has no product photo and requires real scene/fleet/vehicle imagery (or uses
+  // a product-hero layout like technical_highlight without structured facts).
+  let effectiveSelectedMode = resolution.selected;
   if (
-    resolution.selected === "protected_product" ||
-    resolution.selected === "template_based"
+    effectiveSelectedMode === "template_based" &&
+    !product &&
+    templateBriefRequiresPhotographicBackground({
+      brief,
+      layoutId,
+      hasProduct: false,
+    })
+  ) {
+    if (params.emptyBackgroundBuffer?.length) {
+      // Caller supplied a persisted background plate (e.g. local replay/tests).
+      warnings.push(
+        "Template brief requires photographic imagery; compositing over supplied background plate."
+      );
+    } else if (isStaticAiImageEnabled(policy) && params.generateFreeform) {
+      effectiveSelectedMode = "freeform_generation";
+      warnings.push(
+        `Upgraded template_based brief (${layoutId}, no product photo) to freeform_generation so required visual imagery is generated instead of an empty template canvas.`
+      );
+    } else {
+      throw new ImageProviderError(
+        `Creative brief (${layoutId}) requires photographic or product imagery, but no product photo, background plate, or enabled static AI image provider is available. Refusing empty-canvas template output.`,
+        { code: "disabled", provider: "unknown" }
+      );
+    }
+  }
+
+  if (
+    effectiveSelectedMode === "protected_product" ||
+    effectiveSelectedMode === "template_based"
   ) {
     if (
-      resolution.selected === "protected_product" &&
+      effectiveSelectedMode === "protected_product" &&
       !product
     ) {
       throw new Error(
@@ -278,7 +358,7 @@ export async function produceStillAdvertisement(
       name?: string | null;
     } | null = null;
 
-    if (product && resolution.selected === "protected_product") {
+    if (product && effectiveSelectedMode === "protected_product") {
       const url = product.optimized_url || product.photo_url;
       if (!url) {
         throw new Error(
@@ -294,12 +374,17 @@ export async function produceStillAdvertisement(
       };
     }
 
-    let backgroundImageBuffer: Buffer | null = null;
+    let backgroundImageBuffer: Buffer | null =
+      effectiveSelectedMode === "template_based" && params.emptyBackgroundBuffer?.length
+        ? params.emptyBackgroundBuffer
+        : null;
     let backgroundCostUsd = 0;
-    let actualImageProvider: string | null = null;
+    let actualImageProvider: string | null = backgroundImageBuffer
+      ? "reused-plate"
+      : null;
     // Explicit opt-in only — background_description alone must not call AI.
     const wantsAiBackground =
-      resolution.selected === "protected_product" &&
+      effectiveSelectedMode === "protected_product" &&
       policy.protectedAiBackgroundEnabled &&
       brief.background_source === "ai_empty_plate";
 
@@ -324,11 +409,15 @@ export async function produceStillAdvertisement(
         const scene =
           brief.background_description?.trim() ||
           "Empty seamless studio surface with soft directional lighting, no products, no logos, no text, no people.";
-        const bgPrompt = [
-          "Empty branded advertising backdrop only. No products, no bottles, no batteries, no packaging, no logos, no text, no watermarks, no people.",
-          "Photoreal empty scene suitable for compositing a real product photograph later.",
-          scene,
-        ].join(" ");
+        const bgPrompt = alignPhotographicPromptWithConcept({
+          prompt: [
+            "Empty branded advertising backdrop only. No products, no bottles, no batteries, no packaging, no logos, no text, no watermarks, no people.",
+            "Photoreal empty scene suitable for compositing a real product photograph later.",
+            scene,
+          ].join(" "),
+          concept: params.concept,
+          brief,
+        });
         try {
           const generated = await params.generateFreeform({
             prompt: bgPrompt,
@@ -356,7 +445,7 @@ export async function produceStillAdvertisement(
         }
       }
     } else if (
-      resolution.selected === "protected_product" &&
+      effectiveSelectedMode === "protected_product" &&
       brief.background_description?.trim()
     ) {
       warnings.push(
@@ -406,7 +495,7 @@ export async function produceStillAdvertisement(
     };
   }
 
-  if (resolution.selected === "premium_reference") {
+  if (effectiveSelectedMode === "premium_reference") {
     if (!policy.fluxKontextEnabled || !policy.paidImageTestingEnabled) {
       throw new Error(
         "Premium reference generation is disabled by policy (CREATIVE_FLUX_KONTEXT_ENABLED / CREATIVE_PAID_IMAGE_TESTING)."
@@ -456,8 +545,14 @@ export async function produceStillAdvertisement(
     throw new Error("Freeform generator is not configured.");
   }
 
+  const alignedPrompt = alignPhotographicPromptWithConcept({
+    prompt: params.visualPrompt || brief.visual_direction || params.concept,
+    concept: params.concept,
+    brief,
+  });
+
   const generated = await params.generateFreeform({
-    prompt: params.visualPrompt || params.concept,
+    prompt: alignedPrompt,
     aspectRatio,
   });
 
@@ -479,6 +574,7 @@ export async function produceStillAdvertisement(
     product: null,
     variationSeed: hashSeed(params.postId + "freeform-brand"),
     backgroundImageBuffer: plateBuffer,
+    facts: brief.verified_product_facts,
   });
   const brandedUrl = await uploadJpeg({
     companyId: params.companyId,

@@ -159,6 +159,7 @@ export async function produceCarouselAdvertisement(params: {
       }
       const composed = await composeCarouselSlide({
         slide: safeSlide,
+        totalSlides: document.slideCount,
         brandName: params.brandName,
         brand,
         logoBuffer: params.logoBuffer ?? null,
@@ -278,6 +279,7 @@ export async function retryCarouselSlide(params: {
   concept: string;
   brandName?: string;
   primaryColor?: string;
+  logoBuffer?: Buffer | null;
   productImageBuffer?: Buffer | null;
 }): Promise<{ imageUrl: string }> {
   const admin = createAdminClient();
@@ -287,6 +289,30 @@ export async function retryCarouselSlide(params: {
     .eq("id", params.postId)
     .eq("company_id", params.companyId)
     .maybeSingle();
+
+  let logoBuffer = params.logoBuffer ?? null;
+  let brandPalette: BrandPalette = {
+    primary: params.primaryColor ?? "#C8102E",
+    secondary: "#111111",
+    accent: "#F5C542",
+    background: "#1A0A0A",
+    textOnDark: "#FFFFFF",
+    textOnLight: "#111111",
+  };
+  if (!logoBuffer) {
+    const { data: brandCfg } = await admin
+      .from("brand_configs")
+      .select("primary_color, secondary_color, accent_color, logo_url")
+      .eq("company_id", params.companyId)
+      .maybeSingle();
+    if (brandCfg) {
+      const { brandPaletteFromConfig, fetchLogoBuffer } = await import(
+        "@/lib/creative/brand-palette"
+      );
+      brandPalette = brandPaletteFromConfig(brandCfg as never);
+      logoBuffer = await fetchLogoBuffer(brandCfg.logo_url);
+    }
+  }
 
   const document =
     parseCarouselDocument(post?.carousel_document) ??
@@ -306,15 +332,10 @@ export async function retryCarouselSlide(params: {
       supportingText: stripInternalUatMarkers(slide.supportingText) || null,
       ctaText: stripInternalUatMarkers(slide.ctaText) || null,
     },
+    totalSlides: document.slideCount,
     brandName: params.brandName,
-    brand: {
-      primary: params.primaryColor ?? "#C8102E",
-      secondary: "#111111",
-      accent: "#F5C542",
-      background: "#1A0A0A",
-      textOnDark: "#FFFFFF",
-      textOnLight: "#111111",
-    },
+    brand: brandPalette,
+    logoBuffer,
     productImageBuffer: params.productImageBuffer,
   });
   const uploaded = await uploadSlide({

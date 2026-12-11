@@ -71,6 +71,109 @@ export function extractSlideHintsFromConcept(concept: string): string[] {
   return hints;
 }
 
+function condenseCarouselTakeaway(text: string | null | undefined, maxChars = 110): string {
+  const cleaned = stripInternalUatMarkers(text).replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  if (cleaned.length <= maxChars) return cleaned;
+  // Prefer the first crisp sentence if it fits cleanly.
+  const firstSentence = cleaned.split(/(?<=[.!?])\s+/)[0]?.trim() ?? "";
+  if (firstSentence.length >= 24 && firstSentence.length <= maxChars) {
+    return firstSentence;
+  }
+  const cut = cleaned.slice(0, maxChars - 1);
+  const lastSpace = cut.lastIndexOf(" ");
+  return `${(lastSpace > 40 ? cut.slice(0, lastSpace) : cut).trim()}…`;
+}
+
+function defaultBodySlidesForTopic(
+  contextText: string,
+  sku: string | null,
+  verifiedFacts: string[]
+): Array<{ headline: string; supporting: string }> {
+  const lower = contextText.toLowerCase();
+
+  if (verifiedFacts.length >= 2) {
+    return verifiedFacts.slice(0, 4).map((fact, idx) => ({
+      headline:
+        fact.length <= 54
+          ? fact
+          : `Key Point ${idx + 1}: ${fact.slice(0, 40).trim()}…`,
+      supporting:
+        fact.length > 54
+          ? condenseCarouselTakeaway(fact, 105)
+          : "Verified guidance from Tropical Battery specialists.",
+    }));
+  }
+
+  if (/\b(fleet|commercial|truck|van|logistics|depot|downtime|b2b)\b/.test(lower)) {
+    return [
+      {
+        headline: "Schedule proactive voltage checks",
+        supporting: "Catch weak commercial batteries before morning dispatch.",
+      },
+      {
+        headline: "Keep terminals clean and tight",
+        supporting: "Prevent corrosion-driven no-starts across delivery vans.",
+      },
+      {
+        headline: "Match heavy-duty power to routes",
+        supporting: "Keep every commercial vehicle moving with fewer delays.",
+      },
+    ];
+  }
+
+  if (/\b(christmas|grand market|holiday|gift|festive|season)\b/.test(lower)) {
+    return [
+      {
+        headline: "Jump starters for holiday travel",
+        supporting: "Compact roadside peace of mind for every family trip.",
+      },
+      {
+        headline: "Smart battery maintainers",
+        supporting: "Keep parked vehicles ready between busy holiday drives.",
+      },
+      {
+        headline: sku
+          ? "Verified maintenance essentials"
+          : "Practical gifts drivers actually use",
+        supporting: "Trusted automotive power and accessories across Jamaica.",
+      },
+    ];
+  }
+
+  if (/\b(heat|tropical|short trip|terminal|maintenance|battery|tip|sign|care)\b/.test(lower)) {
+    return [
+      {
+        headline: "Tropical heat accelerates wear",
+        supporting: "High under-hood temperatures shorten battery life faster.",
+      },
+      {
+        headline: "Short trips limit full recharge",
+        supporting: "Frequent stop-and-go drives drain reserve starting power.",
+      },
+      {
+        headline: "Check terminals & test early",
+        supporting: "A quick branch voltage test prevents sudden no-starts.",
+      },
+    ];
+  }
+
+  return [
+    {
+      headline: "Built for Jamaican roads & heat",
+      supporting: "Reliable starting power engineered for tropical climates.",
+    },
+    {
+      headline: "Quick diagnostic checks",
+      supporting: "Spot weak charge early before it disrupts your day.",
+    },
+    {
+      headline: "Expert islandwide support",
+      supporting: "Trained teams ready to help at every Tropical Battery branch.",
+    },
+  ];
+}
+
 /**
  * Prefer structured creative-brief slide direction over generic concept fallbacks.
  * Does not invent product identities — only uses brief/concept copy and composition notes.
@@ -100,29 +203,34 @@ export function buildCarouselDocumentFromBrief(params: {
     stripInternalUatMarkers(params.concept).slice(0, 72) ||
     "Tropical Battery";
   const supporting =
-    stripInternalUatMarkers(brief?.supporting_text) ||
-    "Practical products for the drivers who keep Jamaica moving.";
+    condenseCarouselTakeaway(brief?.supporting_text, 110) ||
+    "Practical power tips for drivers across Jamaica.";
   const cta =
     stripInternalUatMarkers(brief?.call_to_action) ||
     conceptHints[count - 1] ||
-    "Shop Islandwide";
+    "Visit a Branch";
   const instructions = stripInternalUatMarkers(brief?.composition_instructions);
   const visual = stripInternalUatMarkers(brief?.visual_direction);
   const sku = brief?.featured_product_sku?.trim() || null;
+  const verifiedFacts = (brief?.verified_product_facts ?? [])
+    .map((f) => stripInternalUatMarkers(f))
+    .filter(Boolean);
 
-  const bodyDefaults = [
-    "Jump starter — peace of mind on any road",
-    "Battery maintainer — for cars that sit between trips",
-    sku
-      ? "DOT4 brake fluid — the practical, know-what-they-need gift"
-      : "Maintenance essentials for serious drivers",
-  ];
+  const topicContext = [
+    params.concept,
+    headline,
+    supporting,
+    visual,
+    brief?.marketing_objective ?? "",
+  ].join(" ");
+  const bodyDefaults = defaultBodySlidesForTopic(topicContext, sku, verifiedFacts);
 
   const slides: CarouselSlideBrief[] = [];
   for (let i = 0; i < count; i += 1) {
     const role = i === 0 ? "intro" : i === count - 1 ? "cta" : "body";
     const bodyIndex = Math.max(0, i - 1);
     const hinted = conceptHints[i];
+    const bodyFallback = bodyDefaults[bodyIndex % bodyDefaults.length]!;
     slides.push({
       index: i,
       role,
@@ -131,14 +239,16 @@ export function buildCarouselDocumentFromBrief(params: {
           ? headline
           : role === "cta"
             ? hinted || cta
-            : hinted || bodyDefaults[bodyIndex % bodyDefaults.length]!
+            : hinted || bodyFallback.headline
       ).slice(0, 120),
       supportingText:
         role === "intro"
-          ? supporting.slice(0, 280)
+          ? supporting
           : role === "cta"
-            ? "Tropical Battery — islandwide locations and expert advice."
-            : supporting.slice(0, 280),
+            ? "Islandwide locations and expert battery advice."
+            : hinted
+              ? condenseCarouselTakeaway(bodyFallback.supporting, 105)
+              : bodyFallback.supporting,
       ctaText: role === "cta" ? cta.slice(0, 48) : null,
       instructions:
         [visual, instructions].filter(Boolean).join(" ").slice(0, 800) || null,

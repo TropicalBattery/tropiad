@@ -60,11 +60,11 @@ export const FORBIDDEN_CLAIM_RULES = [
 
 /** Artwork vs caption copy contract for creative_brief fields. */
 export const ARTWORK_COPY_RULES = [
-  "Artwork headline: generally 4–10 words; strong and scannable.",
-  "Artwork supporting_text: optional and concise (about one short sentence). Detailed explanation belongs in the social caption.",
+  "Artwork headline: generally 4–8 words; strong, punchy, and scannable.",
+  "Artwork supporting_text: optional and concise (1 short sentence, <= 110 characters). Detailed explanation belongs in the social caption, never as a presentation slide paragraph.",
   "Artwork call_to_action: optional; normally 2–5 words. Prefer null when a photography-led logo+headline layout is stronger.",
   "Do not put long educational explanations, bullet tutorials, or multi-sentence pitches into artwork fields.",
-  "Educational graphics may include a few short verified tip lines only when the layout supports them.",
+  "Educational graphics and carousels should pair short visual headlines with concise takeaways and meaningful visual illustrations/icons rather than walls of text.",
 ].join(" ");
 
 export function parseCreativeBrief(input: unknown): CreativeBrief | null {
@@ -225,6 +225,88 @@ function deriveHeadline(concept: string): string {
     : firstSentence;
 }
 
+/**
+ * Ensure photographic image-generation prompts accurately reflect the approved
+ * marketing concept's subject and environment (e.g. commercial fleet vehicles
+ * and depots for fleet management ads rather than unrelated passenger cars).
+ * Deterministic and zero-cost — preserves the base prompt while appending
+ * explicit subject/environment guardrails only when missing.
+ */
+export function alignPhotographicPromptWithConcept(params: {
+  prompt: string;
+  concept: string;
+  brief?: CreativeBrief | null;
+}): string {
+  const basePrompt = params.prompt.trim();
+  const contextText = [
+    params.concept,
+    params.brief?.marketing_objective ?? "",
+    params.brief?.target_audience ?? "",
+    params.brief?.headline ?? "",
+    params.brief?.visual_direction ?? "",
+    params.brief?.background_description ?? "",
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  const lowerPrompt = basePrompt.toLowerCase();
+  const additions: string[] = [];
+
+  const isFleetCommercial =
+    /\b(fleet|commercial vehicle|commercial fleet|delivery van|box truck|logistics|dispatch|depot|b2b fleet|fleet manager|fleet management|service truck|company vehicles|downtime)\b/.test(
+      contextText
+    );
+  const isMarine = /\b(marine|boat|yacht|fishing vessel|marina|harbor|harbour)\b/.test(
+    contextText
+  );
+  const isSolarBackup =
+    /\b(solar|inverter|backup power|home power|power outage|off-grid|photovoltaic)\b/.test(
+      contextText
+    );
+  const isMotorcycle = /\b(motorcycle|motorbike|scooter|two-wheeler)\b/.test(
+    contextText
+  );
+
+  if (isFleetCommercial) {
+    const mentionsCommercialSubject =
+      /\b(delivery van|box truck|commercial van|commercial truck|service truck|fleet yard|fleet depot|logistics depot|commercial vehicles)\b/.test(
+        lowerPrompt
+      );
+    if (!mentionsCommercialSubject) {
+      additions.push(
+        "Concept-aligned subject: modern commercial fleet vehicles (white commercial delivery vans, box trucks, and utility pickups) organized in a clean Caribbean commercial fleet depot yard during morning dispatch, avoiding unrelated private passenger sedans."
+      );
+    } else if (!/avoid.*passenger|no.*sedan/i.test(lowerPrompt)) {
+      additions.push(
+        "Keep focus strictly on commercial fleet vehicles and depot operations, not unrelated private passenger cars."
+      );
+    }
+  } else if (isMarine && !/\b(boat|marine|marina|yacht|harbor|harbour)\b/.test(lowerPrompt)) {
+    additions.push(
+      "Concept-aligned subject: authentic Caribbean coastal marina and marine vessel setting rather than an inland roadway."
+    );
+  } else if (
+    isSolarBackup &&
+    !/\b(solar|panel|inverter|rooftop|home|house)\b/.test(lowerPrompt)
+  ) {
+    additions.push(
+      "Concept-aligned subject: clean Caribbean residential or commercial solar panels and reliable home backup power environment."
+    );
+  } else if (
+    isMotorcycle &&
+    !/\b(motorcycle|motorbike|scooter)\b/.test(lowerPrompt)
+  ) {
+    additions.push(
+      "Concept-aligned subject: authentic motorcycle/scooter commuter scene rather than a four-door car."
+    );
+  }
+
+  if (additions.length === 0) {
+    return basePrompt;
+  }
+  return `${basePrompt} ${additions.join(" ")}`.trim();
+}
+
 export function creativeBriefPromptContract(): string {
   return [
     "Optional structured field `creative_brief` may be included on each concept object.",
@@ -244,6 +326,7 @@ export function creativeBriefPromptContract(): string {
     "Choose production_mode from the marketing objective — do not force a fixed product-to-general-content ratio.",
     "Use protected_product only when the concept explicitly promotes a specific inventory product, SKU, or overstock item and packaging authenticity matters.",
     "Lifestyle, brand awareness, educational, seasonal, and engagement concepts may use freeform_generation (or template_based) without a product photograph.",
+    "Photographic visual_direction and background_description MUST accurately match the exact subject, vehicle class, and setting of the marketing concept (for example, commercial delivery vans, trucks, and a fleet depot for fleet management ads — never an unrelated passenger car).",
     "Do not request premium_reference unless explicitly required.",
     ARTWORK_COPY_RULES,
   ].join("\n");

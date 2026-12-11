@@ -120,7 +120,8 @@ export type CinematicRevisionMode =
   | "voiceover_only"
   | "music_only"
   | "product_cta_only"
-  | "footage_retry";
+  | "footage_retry"
+  | "reassemble";
 
 export type CinematicClipStatus =
   | "pending"
