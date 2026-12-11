@@ -1,6 +1,21 @@
 import { z } from "zod";
 
 export const CINEMATIC_VIDEO_ENGINE = "cinematic-kie" as const;
+
+/** Active non-queued states where a dedicated worker holds a lease on ads.video_render_jobs. */
+export const CINEMATIC_IN_PROGRESS_JOB_STATES = [
+  "planning",
+  "composing_scenes",
+  "rendering",
+  "validating",
+  "uploading",
+] as const;
+
+/** All non-terminal states for an enqueued or actively executing cinematic render job. */
+export const CINEMATIC_ACTIVE_JOB_STATES = [
+  "pending",
+  ...CINEMATIC_IN_PROGRESS_JOB_STATES,
+] as const;
 export const KIE_DEFAULT_MODEL = "bytedance/v1-pro-fast-image-to-video" as const;
 export const KIE_CLIP_RESOLUTION = "720p" as const;
 export const KIE_CLIP_DURATION_SEC = 5 as const;

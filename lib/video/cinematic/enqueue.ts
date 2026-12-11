@@ -4,6 +4,7 @@ import { isPreviewDeployment } from "@/lib/api/demo-mode";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { resolveCampaignCreditLimit } from "@/lib/video/cinematic/budget";
 import {
+  CINEMATIC_ACTIVE_JOB_STATES,
   CINEMATIC_VIDEO_ENGINE,
   cinematicStoryboardSchema,
   createInitialCinematicMetrics,
@@ -57,10 +58,7 @@ export async function enqueueOrResumeCinematicVideoJob(params: {
 
   if (
     latest &&
-    (latest.state === "pending" ||
-      latest.state === "rendering" ||
-      latest.state === "validating" ||
-      latest.state === "uploading")
+    (CINEMATIC_ACTIVE_JOB_STATES as readonly string[]).includes(latest.state)
   ) {
     const parsedSb = cinematicStoryboardSchema.safeParse(latest.storyboard);
     return {
@@ -69,6 +67,62 @@ export async function enqueueOrResumeCinematicVideoJob(params: {
       existingStoryboard: parsedSb.success ? parsedSb.data : null,
       existingMetrics: (latest.metrics as CinematicJobMetrics | null) ?? null,
     };
+  }
+
+  // Resume a failed cinematic job IN-PLACE so no duplicate job row is created,
+  // campaign credit totals are never double-counted, and every persisted
+  // checkpoint (storyboard, reference images, succeeded clips, narration) is reused.
+  if (latest && latest.state === "failed") {
+    const parsedSb = cinematicStoryboardSchema.safeParse(latest.storyboard);
+    const existingMetrics =
+      latest.metrics &&
+      typeof latest.metrics === "object" &&
+      (latest.metrics as { engine?: string }).engine === CINEMATIC_VIDEO_ENGINE
+        ? ({
+            ...(latest.metrics as CinematicJobMetrics),
+            stage: "queued",
+            lastError: null,
+            budget: {
+              ...(latest.metrics as CinematicJobMetrics).budget,
+              ...(params.retryAuthorized
+                ? {
+                    retryAuthorized: true,
+                    retryAuthorizedAt: new Date().toISOString(),
+                    retryAuthorizedBy: params.retryAuthorizedBy ?? null,
+                  }
+                : {}),
+            },
+            updatedAt: new Date().toISOString(),
+          } as CinematicJobMetrics)
+        : createInitialCinematicMetrics({
+            runId: params.runId ?? null,
+            retryAuthorized: params.retryAuthorized,
+            retryAuthorizedBy: params.retryAuthorizedBy,
+            campaignCreditLimit: resolveCampaignCreditLimit(),
+          });
+
+    const { error: reopenErr } = await admin
+      .schema("ads")
+      .from("video_render_jobs")
+      .update({
+        state: "pending",
+        error_message: null,
+        lease_token: null,
+        lease_expires_at: null,
+        metrics: existingMetrics as never,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", latest.id)
+      .eq("state", "failed");
+
+    if (!reopenErr) {
+      return {
+        jobId: latest.id,
+        resumed: true,
+        existingStoryboard: parsedSb.success ? parsedSb.data : null,
+        existingMetrics,
+      };
+    }
   }
 
   const carryStoryboard =
@@ -145,7 +199,7 @@ export async function enqueueOrResumeCinematicVideoJob(params: {
       .from("video_render_jobs")
       .select("id, storyboard, metrics")
       .eq("post_id", params.postId)
-      .in("state", ["pending", "rendering", "validating", "uploading"])
+      .in("state", [...CINEMATIC_ACTIVE_JOB_STATES])
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();

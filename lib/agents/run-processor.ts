@@ -802,15 +802,69 @@ async function runVisualProduction(
         afterKickoff?.media_provider === "programmatic-video-v3" ||
         afterKickoff?.pipeline_stage === "ready";
 
-      if (
-        afterError ||
-        (!isProgrammaticV3 &&
-          (!afterKickoff?.video_operation_id ||
-            afterKickoff.pipeline_stage !== "producing"))
+      const isCinematicWorker =
+        afterKickoff?.media_provider === "cinematic-kie";
+
+      if (afterError) {
+        const message = "Failed to verify video kickoff state";
+        await markPostFailed(post.id, message);
+        throw new Error(message);
+      }
+
+      if (isCinematicWorker) {
+        // Cinematic video uses ads.video_render_jobs as its authoritative execution
+        // record — it never requires a legacy Veo video_operation_id.
+        if (afterKickoff.pipeline_stage !== "ready") {
+          const { data: activeRenderJob, error: jobLookupError } = await (
+            admin as unknown as {
+              schema: (name: string) => {
+                from: (table: string) => {
+                  select: (cols: string) => {
+                    eq: (col: string, val: string) => {
+                      eq: (col: string, val: string) => {
+                        order: (col: string, opts: { ascending: boolean }) => {
+                          limit: (n: number) => {
+                            maybeSingle: () => Promise<{
+                              data: { id: string; state: string } | null;
+                              error: { message: string } | null;
+                            }>;
+                          };
+                        };
+                      };
+                    };
+                  };
+                };
+              };
+            }
+          )
+            .schema("ads")
+            .from("video_render_jobs")
+            .select("id, state")
+            .eq("post_id", post.id)
+            .eq("engine", "cinematic-kie")
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          if (
+            jobLookupError ||
+            !activeRenderJob ||
+            activeRenderJob.state === "failed" ||
+            afterKickoff.pipeline_stage !== "producing"
+          ) {
+            const message =
+              "Cinematic video kickoff completed without an active video render job";
+            await markPostFailed(post.id, message);
+            throw new Error(message);
+          }
+        }
+      } else if (
+        !isProgrammaticV3 &&
+        (!afterKickoff?.video_operation_id ||
+          afterKickoff.pipeline_stage !== "producing")
       ) {
-        const message = isProgrammaticV3
-          ? "Programmatic video V3 did not reach ready state"
-          : "Video kickoff completed without a persisted operation id";
+        const message =
+          "Video kickoff completed without a persisted operation id";
         await markPostFailed(post.id, message);
         throw new Error(message);
       }

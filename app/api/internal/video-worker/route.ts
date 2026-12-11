@@ -15,7 +15,10 @@ import {
   LeaseLostError,
 } from "@/lib/video/cinematic/pipeline";
 import { executeCinematicVideoForPost } from "@/lib/video/cinematic/runner";
-import { CINEMATIC_VIDEO_ENGINE } from "@/lib/video/cinematic/types";
+import {
+  CINEMATIC_IN_PROGRESS_JOB_STATES,
+  CINEMATIC_VIDEO_ENGINE,
+} from "@/lib/video/cinematic/types";
 
 /**
  * Dedicated isolated cinematic video execution route (Vercel Pro + Fluid Compute).
@@ -99,9 +102,9 @@ async function handleVideoWorker(request: Request) {
   const { data: activeJobs, error: activeError } = await untypedAdmin
     .schema("ads")
     .from("video_render_jobs")
-    .select("id, post_id, lease_expires_at")
+    .select("id, post_id, state, lease_expires_at")
     .eq("engine", CINEMATIC_VIDEO_ENGINE)
-    .eq("state", "rendering")
+    .in("state", [...CINEMATIC_IN_PROGRESS_JOB_STATES])
     .gt("lease_expires_at", nowIso)
     .limit(1);
 
@@ -125,13 +128,16 @@ async function handleVideoWorker(request: Request) {
     });
   }
 
-  // Pick the oldest pending job or stale rendering job whose lease expired after interruption
+  // Pick the oldest pending job or stale in-progress job whose lease expired after interruption
+  const staleInProgressFilter = CINEMATIC_IN_PROGRESS_JOB_STATES.map(
+    (s) => `and(state.eq.${s},lease_expires_at.lt.${nowIso})`
+  ).join(",");
   const { data: candidates, error: candidateError } = await untypedAdmin
     .schema("ads")
     .from("video_render_jobs")
     .select("id, post_id, state, lease_expires_at")
     .eq("engine", CINEMATIC_VIDEO_ENGINE)
-    .or(`state.eq.pending,and(state.eq.rendering,lease_expires_at.lt.${nowIso})`)
+    .or(`state.eq.pending,${staleInProgressFilter}`)
     .order("created_at", { ascending: true })
     .limit(1);
 

@@ -238,6 +238,9 @@ export function deriveContentUxStatus(
 
   if (post.pipeline_stage === "producing") {
     if (contentType === "video") {
+      if (post.media_provider === "cinematic-kie") {
+        return LABELS.generating;
+      }
       if (
         !post.video_operation_id ||
         post.video_operation_id.startsWith("claim:")

@@ -47,7 +47,10 @@ function getGate2VisualState(post: Post): Gate2VisualState {
   if (post.pipeline_stage === "producing") {
     const isVideo = isVideoContentType(post.content_type);
 
-    if (isVideo && post.video_operation_id) {
+    if (
+      isVideo &&
+      (post.video_operation_id || post.media_provider === "cinematic-kie")
+    ) {
       return "processing_video";
     }
 

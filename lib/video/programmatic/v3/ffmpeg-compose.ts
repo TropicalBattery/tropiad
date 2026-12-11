@@ -4,7 +4,7 @@ import path from "path";
 
 import type { PreparedLayer, PreparedScene } from "@/lib/video/programmatic/v3/prepare-layers";
 
-const DEFAULT_FFMPEG_TIMEOUT_MS = 90_000;
+const DEFAULT_FFMPEG_TIMEOUT_MS = 300_000;
 
 function resolveFfmpeg(): string {
   // eslint-disable-next-line @typescript-eslint/no-require-imports

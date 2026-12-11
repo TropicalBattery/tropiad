@@ -223,16 +223,18 @@ describe("Vercel cinematic video packaging & safety safeguards", () => {
     );
     expect(unauth.status).toBe(401);
 
-    // 2. Active rendering job with valid lease in Postgres blocks concurrent pickup
+    // 2. Active in-progress job (including composing_scenes, planning, rendering, etc.) with valid lease blocks concurrent pickup
     const activeChain = {
       select: vi.fn().mockReturnThis(),
       eq: vi.fn().mockReturnThis(),
+      in: vi.fn().mockReturnThis(),
       gt: vi.fn().mockReturnThis(),
       limit: vi.fn().mockResolvedValue({
         data: [
           {
             id: "active-job-1",
             post_id: "post-1",
+            state: "composing_scenes",
             lease_expires_at: new Date(Date.now() + 240_000).toISOString(),
           },
         ],
@@ -251,12 +253,20 @@ describe("Vercel cinematic video packaging & safety safeguards", () => {
     const busyBody = await busyRes.json();
     expect(busyBody.data.busy).toBe(true);
     expect(busyBody.data.reason).toBe("active_render_in_progress");
+    expect(activeChain.in).toHaveBeenCalledWith("state", [
+      "planning",
+      "composing_scenes",
+      "rendering",
+      "validating",
+      "uploading",
+    ]);
     expect(mockExecuteCinematicVideoForPost).not.toHaveBeenCalled();
 
     // 3. Atomic claim race (JobAlreadyLeasedError) skips cleanly without HTTP 500
     const noActiveChain = {
       select: vi.fn().mockReturnThis(),
       eq: vi.fn().mockReturnThis(),
+      in: vi.fn().mockReturnThis(),
       gt: vi.fn().mockReturnThis(),
       limit: vi.fn().mockResolvedValue({ data: [], error: null }),
     };

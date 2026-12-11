@@ -949,15 +949,51 @@ export async function pollVideoCompletion(postId: string): Promise<void> {
     return;
   }
 
-  // Never let Veo/Creatomate polling touch programmatic V3 or Live UAT posts.
+  // Never let legacy Veo/Creatomate polling touch programmatic V3, cinematic-kie
+  // worker jobs, or Live UAT posts. Cinematic worker execution is tracked
+  // authoritatively in ads.video_render_jobs and driven by /api/internal/video-worker.
   const { isLiveUatPost } = await import("@/lib/live-uat/isolation");
   if (isLiveUatPost(post)) {
     return;
   }
   if (
     typeof post.media_provider === "string" &&
-    post.media_provider.includes("programmatic-video")
+    (post.media_provider.includes("programmatic-video") ||
+      post.media_provider === "cinematic-kie")
   ) {
+    return;
+  }
+
+  // Defensive check: even if media_provider was not stamped yet, skip when an
+  // authoritative cinematic-kie render job exists in ads.video_render_jobs.
+  const { data: existingCinematicJob } = await (
+    admin as unknown as {
+      schema: (name: string) => {
+        from: (table: string) => {
+          select: (cols: string) => {
+            eq: (col: string, val: string) => {
+              eq: (col: string, val: string) => {
+                limit: (n: number) => {
+                  maybeSingle: () => Promise<{
+                    data: { id: string } | null;
+                  }>;
+                };
+              };
+            };
+          };
+        };
+      };
+    }
+  )
+    .schema("ads")
+    .from("video_render_jobs")
+    .select("id")
+    .eq("post_id", postId)
+    .eq("engine", "cinematic-kie")
+    .limit(1)
+    .maybeSingle();
+
+  if (existingCinematicJob) {
     return;
   }
 

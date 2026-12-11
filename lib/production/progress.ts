@@ -567,6 +567,7 @@ function buildCinematicStages(params: {
   pipelineStage: string;
   hasVideo: boolean;
   isStalled: boolean;
+  hasValidLease?: boolean;
 }): {
   stages: ProductionStageView[];
   activeStageId: ProductionStageId;
@@ -586,8 +587,13 @@ function buildCinematicStages(params: {
     m.stage === "ready" ||
     params.pipelineStage === "ready" ||
     params.hasVideo;
+  const activeJobRunning =
+    Boolean(params.hasValidLease) &&
+    params.jobState !== "failed" &&
+    m.stage !== "failed";
   const isFailed =
     !isReady &&
+    !activeJobRunning &&
     (params.jobState === "failed" ||
       m.stage === "failed" ||
       params.pipelineStage === "failed");
@@ -1018,12 +1024,18 @@ export function buildProductionProgressSnapshot(params: {
   let health: ProductionProgressSnapshot["health"] = "queued";
 
   if (isCinematicVideo) {
+    const normalizedJobState = normalizeJobState(params.job?.state);
+    const activeJobRunning =
+      leaseEval.hasValidLease &&
+      normalizedJobState !== "failed" &&
+      (params.metrics as RawCinematicMetrics | null)?.stage !== "failed";
     const cinematic = buildCinematicStages({
       metrics: (params.metrics ?? {}) as RawCinematicMetrics,
-      jobState: normalizeJobState(params.job?.state),
+      jobState: normalizedJobState,
       pipelineStage: params.pipelineStage,
       hasVideo,
       isStalled: stalled || leaseEval.isAbandoned,
+      hasValidLease: leaseEval.hasValidLease,
     });
     stages = cinematic.stages;
     activeStageId = cinematic.activeStageId;
@@ -1032,10 +1044,12 @@ export function buildProductionProgressSnapshot(params: {
     const hasFailedStage = stages.some((s) => s.status === "failed");
     if (activeStageId === "ready_for_review") {
       health = "complete";
+    } else if (activeJobRunning) {
+      health = "active";
     } else if (
       activeStageId === "failed" ||
       hasFailedStage ||
-      normalizeJobState(params.job?.state) === "failed" ||
+      normalizedJobState === "failed" ||
       params.pipelineStage === "failed"
     ) {
       health = "failed";
