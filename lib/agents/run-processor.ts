@@ -635,6 +635,13 @@ async function handlePendingRun(
             rawArtifactPath?: string;
             rawTextPreview?: string;
             rawText?: string;
+            claudeMeta?: {
+              model?: string | null;
+              stop_reason?: string | null;
+              max_tokens?: number | null;
+              input_tokens?: number | null;
+              output_tokens?: number | null;
+            };
           })
         : {};
     const messageLower = (
@@ -652,6 +659,11 @@ async function handlePendingRun(
         parse_failed: isParseError,
         provider_outcome_uncertain: isUncertainProviderOutcomeError(error),
         transient_network_error: isTransientNetworkError(error),
+        stop_reason: rawExtra.claudeMeta?.stop_reason ?? null,
+        max_tokens: rawExtra.claudeMeta?.max_tokens ?? null,
+        input_tokens: rawExtra.claudeMeta?.input_tokens ?? null,
+        output_tokens: rawExtra.claudeMeta?.output_tokens ?? null,
+        model: rawExtra.claudeMeta?.model ?? null,
         raw_artifact_path: rawExtra.rawArtifactPath ?? null,
         raw_text_preview: rawExtra.rawTextPreview ?? null,
         // Persist enough raw text for offline recovery without a second provider call.

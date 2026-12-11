@@ -4,6 +4,11 @@ import {
   buildCampaignProgressView,
   userFacingCampaignError,
 } from "@/lib/agents/campaign-progress";
+import {
+  computeIdeationMaxTokens,
+  IDEATION_BASE_MAX_TOKENS,
+  IDEATION_MAX_TOKENS_CAP,
+} from "@/lib/agents/copywriter";
 import type { RunStep } from "@/lib/supabase/types";
 
 function step(
@@ -239,5 +244,25 @@ describe("userFacingCampaignError", () => {
         "Failed to parse structured JSON from model output (Unexpected token '`')"
       )
     ).toMatch(/unreadable response/i);
+  });
+
+  it("softens stop_reason=max_tokens truncation errors", () => {
+    expect(
+      userFacingCampaignError(
+        "Model JSON appears truncated (stop_reason=max_tokens at 8192/8192 output tokens); refusing incomplete marketing data."
+      )
+    ).toMatch(/cut off before finishing/i);
+  });
+});
+
+describe("computeIdeationMaxTokens", () => {
+  it("provides sufficient bounded output headroom for 7 concepts and overstock extras", () => {
+    expect(computeIdeationMaxTokens(7)).toBe(IDEATION_BASE_MAX_TOKENS);
+    expect(computeIdeationMaxTokens(8)).toBe(7168);
+    expect(computeIdeationMaxTokens(9)).toBe(IDEATION_MAX_TOKENS_CAP);
+    expect(computeIdeationMaxTokens(10)).toBe(IDEATION_MAX_TOKENS_CAP);
+    // Never falls back to legacy 2000/3000 limits or exceeds hard cap.
+    expect(computeIdeationMaxTokens(7)).toBeGreaterThanOrEqual(6144);
+    expect(computeIdeationMaxTokens(20)).toBe(IDEATION_MAX_TOKENS_CAP);
   });
 });

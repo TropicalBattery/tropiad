@@ -238,6 +238,7 @@ export function creativeBriefPromptContract(): string {
     `layout_id one of: ${LAYOUT_IDS.join(", ")}.`,
     `aspect_ratio one of: ${ASPECT_RATIOS.join(", ")}.`,
     "The human-readable `concept` string remains REQUIRED for Gate 1 approval.",
+    "Keep each creative_brief field concise (1-2 short sentences max); omit optional fields that do not apply rather than padding with filler.",
     FORBIDDEN_CLAIM_RULES,
     "Prefer diverse creative_style values across the weekly batch. Avoid repeating workshop/technician scenes for every product.",
     "Choose production_mode from the marketing objective — do not force a fixed product-to-general-content ratio.",

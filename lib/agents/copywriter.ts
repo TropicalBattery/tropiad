@@ -304,7 +304,8 @@ function buildConceptsSystemPrompt(brand: BrandConfig): string {
     "",
     creativeBriefPromptContract(),
     "",
-    "Return ONLY valid JSON array, no markdown.",
+    "Return ONLY a compact valid JSON array with no markdown code fences.",
+    "Keep each `concept` crisp and specific (2-4 sentences, ~45-75 words) without repeating visual/layout details already captured in `creative_brief`.",
     '[{ "platform": "Instagram", "concept": "...", "content_type": "Image", "content_category": "promotional", "suggested_time_tag": "midday", "voice_over": null }]',
   ].join("\n");
 }
@@ -922,6 +923,25 @@ async function resolveFeaturedProductId(
   };
 }
 
+export const IDEATION_BASE_MAX_TOKENS = 6144;
+export const IDEATION_EXTRA_CONCEPT_TOKENS = 1024;
+export const IDEATION_MAX_TOKENS_CAP = 8192;
+
+/**
+ * Compute a consistent, bounded output token allowance for concept ideation
+ * across both Production and UAT. Seven concepts + structured creative_brief
+ * objects require ~3,500-4,500 output tokens; each additional overstock
+ * concept adds ~500-650 tokens. Capped at 8,192 to stay well within spend
+ * safeguards while preventing mid-JSON truncation.
+ */
+export function computeIdeationMaxTokens(expectedConceptCount: number): number {
+  const extraConcepts = Math.max(0, expectedConceptCount - 7);
+  return Math.min(
+    IDEATION_MAX_TOKENS_CAP,
+    IDEATION_BASE_MAX_TOKENS + extraConcepts * IDEATION_EXTRA_CONCEPT_TOKENS
+  );
+}
+
 export async function generateConcepts(
   companyId: string,
   runId: string,
@@ -1009,13 +1029,7 @@ export async function generateConcepts(
     assertPhase3ClaudeCeiling(0.25, "Phase 3 controlled UAT ideation");
   }
 
-  // Controlled UAT briefs are large (7 concepts + creative_brief). 2000 tokens
-  // truncates mid-fence; align with Live UAT headroom.
-  const maxTokens = controlledUat
-    ? 8192
-    : overstockContext
-      ? 3000
-      : 2000;
+  const maxTokens = computeIdeationMaxTokens(expectedConceptCount);
 
   const response = await anthropic.messages.create({
     model: CLAUDE_MODEL,
@@ -1088,6 +1102,28 @@ export async function generateConcepts(
     });
   }
 
+  const claudeMeta = {
+    model: CLAUDE_MODEL,
+    stop_reason: response.stop_reason ?? null,
+    max_tokens: maxTokens,
+    input_tokens: response.usage?.input_tokens ?? null,
+    output_tokens: response.usage?.output_tokens ?? null,
+  };
+
+  if (response.stop_reason === "max_tokens") {
+    throw Object.assign(
+      new Error(
+        `Model JSON appears truncated (stop_reason=max_tokens at ${response.usage?.output_tokens ?? maxTokens}/${maxTokens} output tokens); refusing incomplete marketing data.`
+      ),
+      {
+        rawArtifactPath,
+        rawTextPreview: rawText.slice(0, 2000),
+        rawText,
+        claudeMeta,
+      }
+    );
+  }
+
   let parsed: RawConceptResult[];
   try {
     parsed = parseJsonFromResponse<RawConceptResult[]>(rawText);
@@ -1100,6 +1136,7 @@ export async function generateConcepts(
         rawArtifactPath,
         rawTextPreview: rawText.slice(0, 2000),
         rawText,
+        claudeMeta,
       }
     );
     throw enriched;
