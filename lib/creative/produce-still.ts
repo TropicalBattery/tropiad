@@ -534,31 +534,39 @@ export async function produceStillAdvertisement(
     };
   }
 
-  // freeform_generation
-  if (!isStaticAiImageEnabled(policy)) {
-    throw new ImageProviderError(
-      "Freeform AI generation is disabled (Cloudflare/Replicate static AI off). Refusing silent template success for an AI-required creative.",
-      { code: "disabled", provider: "unknown" }
-    );
-  }
-  if (!params.generateFreeform) {
-    throw new Error("Freeform generator is not configured.");
-  }
+  // freeform_generation — allow zero-cost reuse of a persisted AI plate (e.g. headline revision)
+  let plateBuffer: Buffer;
+  let mediaProvider: StillMediaProvider;
+  if (params.emptyBackgroundBuffer?.length) {
+    plateBuffer = params.emptyBackgroundBuffer;
+    mediaProvider = "template-composition";
+  } else {
+    if (!isStaticAiImageEnabled(policy)) {
+      throw new ImageProviderError(
+        "Freeform AI generation is disabled (Cloudflare/Replicate static AI off). Refusing silent template success for an AI-required creative.",
+        { code: "disabled", provider: "unknown" }
+      );
+    }
+    if (!params.generateFreeform) {
+      throw new Error("Freeform generator is not configured.");
+    }
 
-  const alignedPrompt = alignPhotographicPromptWithConcept({
-    prompt: params.visualPrompt || brief.visual_direction || params.concept,
-    concept: params.concept,
-    brief,
-  });
+    const alignedPrompt = alignPhotographicPromptWithConcept({
+      prompt: params.visualPrompt || brief.visual_direction || params.concept,
+      concept: params.concept,
+      brief,
+    });
 
-  const generated = await params.generateFreeform({
-    prompt: alignedPrompt,
-    aspectRatio,
-  });
+    const generated = await params.generateFreeform({
+      prompt: alignedPrompt,
+      aspectRatio,
+    });
+    plateBuffer = await fetchImageBuffer(generated.imageUrl);
+    mediaProvider = generated.mediaProvider;
+  }
 
   // Retain original AI plate, then apply official logo + headline/CTA
   // via local composition (no second AI image request).
-  const plateBuffer = await fetchImageBuffer(generated.imageUrl);
   const logoBuffer = await fetchLogoBuffer(params.brandConfig.logo_url);
   const branded = await composeAdvertisement({
     layoutId: layoutId ?? "lifestyle_awareness",
@@ -587,7 +595,7 @@ export async function produceStillAdvertisement(
 
   return {
     imageUrl: brandedUrl,
-    mediaProvider: generated.mediaProvider,
+    mediaProvider,
     productionMode: "freeform_generation",
     requestedProductionMode: requestedSafe,
     creativeStyle: style,
@@ -596,8 +604,12 @@ export async function produceStillAdvertisement(
     featuredProductSku: product?.sku ?? null,
     warnings,
     estimatedCostUsd: 0,
-    requestedImageProvider: "cloudflare",
-    actualImageProvider: generated.mediaProvider,
+    requestedImageProvider: params.emptyBackgroundBuffer?.length
+      ? null
+      : "cloudflare",
+    actualImageProvider: params.emptyBackgroundBuffer?.length
+      ? "reused-plate"
+      : mediaProvider,
   };
 }
 

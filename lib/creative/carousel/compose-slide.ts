@@ -290,11 +290,11 @@ export async function composeCarouselSlide(
     headlineBlock = shrinkToFit({
       text: headline,
       maxWidth: headMaxW,
-      maxHeight: Math.round(height * 0.22),
+      maxHeight: Math.round(height * 0.24),
       fontSize: Math.round(width * 0.064),
-      minFontSize: 34,
-      lineHeight: 1.12,
-      maxLines: 3,
+      minFontSize: 28,
+      lineHeight: 1.1,
+      maxLines: 4,
       fontWeight: 800,
       allowEllipsis: false,
     });
@@ -389,11 +389,11 @@ export async function composeCarouselSlide(
     headlineBlock = shrinkToFit({
       text: headline,
       maxWidth: contentW,
-      maxHeight: Math.round(height * 0.2),
+      maxHeight: Math.round(height * 0.22),
       fontSize: Math.round(width * 0.062),
-      minFontSize: 34,
-      lineHeight: 1.12,
-      maxLines: 3,
+      minFontSize: 28,
+      lineHeight: 1.1,
+      maxLines: 4,
       fontWeight: 800,
       allowEllipsis: false,
     });
@@ -464,11 +464,11 @@ export async function composeCarouselSlide(
     headlineBlock = shrinkToFit({
       text: headline,
       maxWidth: contentW,
-      maxHeight: Math.round(height * 0.16),
+      maxHeight: Math.round(height * 0.2),
       fontSize: Math.round(width * 0.054),
-      minFontSize: 30,
-      lineHeight: 1.14,
-      maxLines: 2,
+      minFontSize: 28,
+      lineHeight: 1.12,
+      maxLines: 4,
       fontWeight: 800,
       allowEllipsis: false,
     });
@@ -562,11 +562,11 @@ export async function composeCarouselSlide(
     headlineBlock = shrinkToFit({
       text: headline,
       maxWidth: contentW,
-      maxHeight: Math.round(height * 0.16),
+      maxHeight: Math.round(height * 0.2),
       fontSize: Math.round(width * 0.054),
-      minFontSize: 30,
-      lineHeight: 1.14,
-      maxLines: 2,
+      minFontSize: 28,
+      lineHeight: 1.12,
+      maxLines: 4,
       fontWeight: 800,
       allowEllipsis: false,
     });
@@ -620,6 +620,12 @@ export async function composeCarouselSlide(
         })
       );
     }
+  }
+
+  if (headlineBlock.truncated || /…|\.\.\.$/.test(headline.trim())) {
+    throw new Error(
+      "Composition layout failed validation: Approved artwork headline cannot fit at a readable size — flag for revision instead of truncating with ellipses."
+    );
   }
 
   // Subtle consistent bottom progress dots + swipe indicator

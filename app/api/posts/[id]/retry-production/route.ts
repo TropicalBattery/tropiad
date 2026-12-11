@@ -26,7 +26,7 @@ type RouteContext = {
   params: { id: string };
 };
 
-export async function POST(_request: Request, { params }: RouteContext) {
+export async function POST(request: Request, { params }: RouteContext) {
   try {
     const access = await requirePostMutationAccess(params.id);
     if (!access.ok) {
@@ -36,8 +36,178 @@ export async function POST(_request: Request, { params }: RouteContext) {
     const postId = params.id;
     const { admin: supabase, companyId, post } = access;
 
+    let artworkHeadline: string | null = null;
+    try {
+      const body = (await request.json()) as { artworkHeadline?: unknown } | null;
+      if (typeof body?.artworkHeadline === "string" && body.artworkHeadline.trim()) {
+        artworkHeadline = body.artworkHeadline.trim();
+      }
+    } catch {
+      // Optional JSON body — plain retry sends no body
+    }
+
+    if (artworkHeadline !== null) {
+      if (artworkHeadline.length > 90) {
+        return apiError(
+          "Artwork headline must be 90 characters or fewer so it fits cleanly at a readable size.",
+          400
+        );
+      }
+      if (/…|\.\.\.$/.test(artworkHeadline)) {
+        return apiError(
+          "Artwork headline cannot end with ellipses — provide a concise, complete headline.",
+          400
+        );
+      }
+    }
+
     if (!isRetryableProductionPost(post)) {
       return apiError("Post is not in a retryable failed production state.", 400);
+    }
+
+    if (artworkHeadline !== null) {
+      const nowIso = new Date().toISOString();
+      const nextAttempts = (post.media_generation_attempts ?? 0) + 1;
+      const existingBrief =
+        post.creative_brief && typeof post.creative_brief === "object"
+          ? (post.creative_brief as Record<string, unknown>)
+          : {};
+      const updatedBrief = {
+        ...existingBrief,
+        headline: artworkHeadline,
+      };
+
+      // Persist the revised artwork headline without touching concept, caption, or visual_prompt.
+      const { error: briefUpdateError } = await supabase
+        .from("posts")
+        .update({
+          creative_brief: updatedBrief,
+          updated_at: nowIso,
+        })
+        .eq("id", postId)
+        .eq("company_id", companyId);
+
+      if (briefUpdateError) {
+        return apiError(briefUpdateError.message, 500);
+      }
+
+      // For static images, reuse any already-generated photographic plate in storage so
+      // headline revision never incurs additional AI image or Claude provider costs.
+      const contentType = post.content_type.trim().toLowerCase();
+      if (contentType === "image" && !isDemoMode()) {
+        const folder = `${companyId}/${postId}`;
+        const { data: files } = await supabase.storage
+          .from("post-media")
+          .list(folder, { limit: 30, sortBy: { column: "created_at", order: "desc" } });
+        const existingPlate = (files ?? []).find((f) =>
+          /^ai-plate-.*\.(jpg|jpeg|png|webp)$/i.test(f.name)
+        );
+
+        if (existingPlate) {
+          const { data: plateBlob, error: dlErr } = await supabase.storage
+            .from("post-media")
+            .download(`${folder}/${existingPlate.name}`);
+          const { data: brandConfig } = await supabase
+            .from("brand_configs")
+            .select("*")
+            .eq("company_id", companyId)
+            .single();
+
+          if (!dlErr && plateBlob && brandConfig) {
+            const plateBuffer = Buffer.from(await plateBlob.arrayBuffer());
+            const { produceStillAdvertisement } = await import(
+              "@/lib/creative/produce-still"
+            );
+            const { data: companyRow } = await supabase
+              .from("companies")
+              .select("name")
+              .eq("id", companyId)
+              .maybeSingle();
+            const still = await produceStillAdvertisement({
+              postId,
+              companyId,
+              runId: post.run_id ?? null,
+              brandConfig,
+              companyName: companyRow?.name ?? null,
+              concept: post.concept ?? "",
+              contentCategory: post.content_category ?? null,
+              creativeBrief: updatedBrief,
+              featuredProductId: post.featured_product_id ?? null,
+              visualPrompt: post.visual_prompt ?? undefined,
+              emptyBackgroundBuffer: plateBuffer,
+            });
+
+            const { data: readyPost, error: readyErr } = await supabase
+              .from("posts")
+              .update({
+                image_url: still.imageUrl,
+                media_provider: post.media_provider ?? still.mediaProvider,
+                production_mode: still.productionMode,
+                creative_style: still.creativeStyle,
+                aspect_ratio: still.aspectRatio,
+                pipeline_stage: "ready",
+                gate2_status: "pending",
+                error_message: null,
+                error_code: null,
+                media_generation_attempts: nextAttempts,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", postId)
+              .eq("company_id", companyId)
+              .select("*")
+              .single();
+
+            if (readyErr) {
+              return apiError(readyErr.message, 500);
+            }
+
+            return apiSuccess({
+              post: readyPost,
+              restartedFrom: "recompose_existing_plate",
+              paidProviderCalls: 0,
+              message:
+                "Artwork headline updated and image recomposed using existing visual assets (zero additional provider calls).",
+            });
+          }
+        }
+      }
+
+      // No stored plate (or carousel): resume visual production preserving concept & caption.
+      const resumeStage = post.caption ? "visual" : "copywriting";
+      const { data: resumedPost, error: resumeErr } = await supabase
+        .from("posts")
+        .update({
+          pipeline_stage: resumeStage,
+          error_message: null,
+          error_code: null,
+          media_generation_attempts: nextAttempts,
+          updated_at: nowIso,
+        })
+        .eq("id", postId)
+        .eq("pipeline_stage", "failed")
+        .eq("company_id", companyId)
+        .select("*")
+        .maybeSingle();
+
+      if (resumeErr) {
+        return apiError(resumeErr.message, 500);
+      }
+      if (!resumedPost) {
+        return apiError(
+          "Post is no longer failed; another retry may be in progress.",
+          409
+        );
+      }
+      if (resumedPost.run_id && !isDemoMode()) {
+        kickAdvanceRun(resumedPost.run_id);
+      }
+
+      return apiSuccess({
+        post: resumedPost,
+        restartedFrom: resumeStage,
+        message:
+          "Artwork headline updated and visual production resumed without regenerating the concept or caption.",
+      });
     }
 
     if (post.content_type.trim().toLowerCase() === "video") {

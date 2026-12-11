@@ -64,6 +64,7 @@ import type { Post } from "@/lib/supabase/types";
 export type WorkspaceActionPayload = {
   feedback?: string;
   reasons?: string[];
+  artworkHeadline?: string;
 };
 
 type ContentDetailDrawerProps = {
@@ -211,6 +212,8 @@ export function ContentDetailDrawer({
   onLinkPhoto,
 }: ContentDetailDrawerProps) {
   const [showFeedback, setShowFeedback] = useState(initialShowFeedback);
+  const [artworkHeadlineDraft, setArtworkHeadlineDraft] = useState("");
+  const [headlineValidationErr, setHeadlineValidationErr] = useState<string | null>(null);
   const [feedback, setFeedback] = useState("");
   const [confirming, setConfirming] = useState<WorkspaceActionKey | null>(null);
   const [rejectOpen, setRejectOpen] = useState(false);
@@ -413,22 +416,88 @@ export function ContentDetailDrawer({
                 </div>
               ) : null}
 
-              {getUserFacingErrorSummary(post, capabilities) ? (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-lg border border-tbc-red/30 bg-tbc-red-light px-3 py-2.5 text-sm text-tbc-red dark:bg-tbc-red/10"
-                >
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-                  <div className="space-y-1">
-                    <p className="break-words">
-                      {getUserFacingErrorSummary(post, capabilities)}
-                    </p>
-                    <p className="text-xs opacity-80">
-                      {planWorkspaceRecovery(post, capabilities).reason}
-                    </p>
+              {getUserFacingErrorSummary(post, capabilities) ? (() => {
+                const recovery = planWorkspaceRecovery(post, capabilities);
+                const needsHeadlineEdit = recovery.action === "edit_headline";
+                const existingBriefHeadline =
+                  post.creative_brief &&
+                  typeof post.creative_brief === "object" &&
+                  typeof (post.creative_brief as { headline?: unknown }).headline === "string"
+                    ? ((post.creative_brief as { headline: string }).headline ?? "").trim()
+                    : "";
+                return (
+                  <div
+                    role="alert"
+                    className="space-y-3 rounded-lg border border-tbc-red/30 bg-tbc-red-light px-3 py-2.5 text-sm text-tbc-red dark:bg-tbc-red/10"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                      <div className="space-y-1">
+                        <p className="break-words">
+                          {getUserFacingErrorSummary(post, capabilities)}
+                        </p>
+                        <p className="text-xs opacity-80">{recovery.reason}</p>
+                      </div>
+                    </div>
+                    {needsHeadlineEdit ? (
+                      <div className="space-y-2 rounded-md border border-border-subtle bg-background p-2.5 text-foreground">
+                        <label
+                          htmlFor={`artwork-headline-${post.id}`}
+                          className="block text-xs font-medium text-foreground"
+                        >
+                          Artwork headline (short, complete — no ellipses)
+                        </label>
+                        <input
+                          id={`artwork-headline-${post.id}`}
+                          type="text"
+                          maxLength={90}
+                          placeholder={existingBriefHeadline || "e.g. Drive Into the New Year Strong"}
+                          value={artworkHeadlineDraft}
+                          onChange={(e) => {
+                            setArtworkHeadlineDraft(e.target.value);
+                            setHeadlineValidationErr(null);
+                          }}
+                          disabled={busy}
+                          className="w-full rounded-md border border-border-subtle bg-background px-2.5 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                        />
+                        {headlineValidationErr ? (
+                          <p className="text-xs text-tbc-red">{headlineValidationErr}</p>
+                        ) : null}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-muted-foreground">
+                            {artworkHeadlineDraft.trim().length}/90 chars · Reuses existing visual assets
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={busy}
+                            onClick={async () => {
+                              const next = artworkHeadlineDraft.trim();
+                              if (!next) {
+                                setHeadlineValidationErr("Enter a concise artwork headline.");
+                                return;
+                              }
+                              if (/…|\.\.\.$/.test(next)) {
+                                setHeadlineValidationErr("Remove trailing ellipses.");
+                                return;
+                              }
+                              const ok = await onAction(post, "retry", {
+                                artworkHeadline: next,
+                              });
+                              if (ok) {
+                                setArtworkHeadlineDraft("");
+                                setHeadlineValidationErr(null);
+                              }
+                            }}
+                          >
+                            Save headline &amp; resume
+                          </Button>
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
-                </div>
-              ) : null}
+                );
+              })() : null}
 
               {photoReadiness && photoReadiness.status !== "ready" ? (
                 <div

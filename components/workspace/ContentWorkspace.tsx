@@ -139,7 +139,13 @@ function actionRequest(
         failure: "Failed to authorize publication.",
       };
     case "retry":
-      return { url: `${base}/retry-production`, failure: "Failed to retry." };
+      return {
+        url: `${base}/retry-production`,
+        body: payload?.artworkHeadline
+          ? { artworkHeadline: payload.artworkHeadline }
+          : undefined,
+        failure: "Failed to retry.",
+      };
     case "resume_production":
       return {
         url: `${base}/resume-production`,

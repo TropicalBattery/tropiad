@@ -14,6 +14,7 @@ import {
 export type RecoveryAction =
   | "retry"
   | "resume"
+  | "edit_headline"
   | "archive"
   | "view_history"
   | "none";
@@ -23,6 +24,25 @@ export type RecoveryPlan = {
   label: string | null;
   reason: string;
 };
+
+/**
+ * True when production failed because the artwork headline could not fit at a
+ * readable font size without truncation. Operator should edit the artwork
+ * headline and resume without regenerating the concept, caption, or visual assets.
+ */
+export function isHeadlineRevisionRequired(
+  post: Pick<PostWithProductionState, "pipeline_stage" | "error_message"> & {
+    error_code?: string | null;
+  }
+): boolean {
+  if (post.pipeline_stage !== "failed") return false;
+  const msg = (post.error_message ?? "").toLowerCase();
+  return (
+    msg.includes("headline cannot fit") ||
+    msg.includes("headline_truncated") ||
+    msg.includes("truncating with ellipses")
+  );
+}
 
 /**
  * Programmatic V3 / Cinematic video retry is allowed only for posts that already
@@ -170,6 +190,17 @@ export function planWorkspaceRecovery(
     };
   }
 
+  // Artwork headline exceeded readable layout capacity — allow editing the headline
+  // and resuming production using existing assets instead of blind retry.
+  if (isHeadlineRevisionRequired(post)) {
+    return {
+      action: "edit_headline",
+      label: "Edit headline & resume",
+      reason:
+        "The artwork headline could not fit at a readable size. Edit the artwork headline to resume rendering using existing assets without regenerating the concept or caption.",
+    };
+  }
+
   // Interrupted caption/network failures with no media yet → retry failed stage.
   if (err.includes("fetch failed") || err.includes("network") || err.includes("timeout")) {
     return {
@@ -200,5 +231,9 @@ export function shouldShowWorkspaceRetry(
   capabilities: WorkspaceCapabilities = DEFAULT_WORKSPACE_CAPABILITIES
 ): boolean {
   const plan = planWorkspaceRecovery(post, capabilities);
-  return plan.action === "retry" || plan.action === "resume";
+  return (
+    plan.action === "retry" ||
+    plan.action === "resume" ||
+    plan.action === "edit_headline"
+  );
 }

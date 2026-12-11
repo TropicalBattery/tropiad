@@ -18,8 +18,13 @@ import {
 } from "@/lib/creative/visual-elements";
 import {
   alignPhotographicPromptWithConcept,
+  briefFromConceptFallback,
   type CreativeBrief,
 } from "@/lib/creative/brief";
+import {
+  isHeadlineRevisionRequired,
+  planWorkspaceRecovery,
+} from "@/lib/content/recovery";
 
 const TB_BRAND = {
   primary: "#E32726",
@@ -398,5 +403,126 @@ describe("Creative brief concept-alignment & visual-first carousel refinement", 
       expect(rendered.warnings).toEqual([]);
       expect(rendered.buffer.length).toBeGreaterThan(20_000);
     }
+  }, 20_000);
+
+  it("derives clean non-ellipsis fallback headlines and exhausts wrapping/layout before flagging headline revision", async () => {
+    // Exact affected post 7b959156 concept (had creative_brief = null)
+    const fallback = briefFromConceptFallback({
+      concept:
+        "A forward-looking New Year brand storytelling post celebrating Jamaican drivers heading into 2025 with their rides in top form. The visual features a clean, proud vehicle on an open road with a fresh-start sunrise feel.",
+    });
+    expect(fallback.headline).toBeTruthy();
+    expect(fallback.headline!).not.toMatch(/…|\.\.\.$/);
+    expect(fallback.headline!.length).toBeLessThanOrEqual(56);
+    expect(fallback.headline!).toMatch(/New Year/i);
+
+    // Long but legitimate approved headline fits cleanly after exhausting wrapping & expanded band
+    const photoPlate = await sharp({
+      create: {
+        width: 1080,
+        height: 1080,
+        channels: 3,
+        background: { r: 22, g: 32, b: 48 },
+      },
+    })
+      .jpeg()
+      .toBuffer();
+
+    const longValid = await composeAdvertisement({
+      layoutId: "lifestyle_awareness",
+      aspectRatio: "1:1",
+      brand: TB_BRAND,
+      companyName: "Tropical Battery",
+      text: {
+        headline:
+          "Start the New Year With Confidence on Every Jamaican Highway From Kingston to Montego Bay",
+        supportingText: "Reliable power for every mile ahead.",
+        callToAction: null,
+      },
+      backgroundImageBuffer: photoPlate,
+    });
+    expect(longValid.width).toBe(1080);
+    expect(longValid.height).toBe(1080);
+
+    // Impossibly long headline still fails validation cleanly rather than silently truncating
+    const impossibleHeadline = Array.from(
+      { length: 4 },
+      () =>
+        "This extraordinarily long approved marketing headline keeps going across dozens of words so no readable typography at twenty eight pixels or larger could ever fit cleanly inside the safe area without overflowing"
+    ).join(" ");
+    await expect(
+      composeAdvertisement({
+        layoutId: "lifestyle_awareness",
+        aspectRatio: "1:1",
+        brand: TB_BRAND,
+        companyName: "Tropical Battery",
+        text: {
+          headline: impossibleHeadline,
+          supportingText: null,
+          callToAction: null,
+        },
+        backgroundImageBuffer: photoPlate,
+      })
+    ).rejects.toThrow(/Approved artwork headline cannot fit/i);
+
+    // Carousel slide also wraps longer headlines cleanly AND fails closed if impossibly long
+    const longCarouselOk = await composeCarouselSlide({
+      slide: {
+        index: 1,
+        role: "body",
+        headline: "Why Tropical Heat Accelerates Battery Plate Corrosion Across Island Roads",
+        supportingText: "Quick monthly checks keep your morning start reliable.",
+        useProductPhoto: false,
+        useAiBackground: false,
+      },
+      totalSlides: 5,
+      brand: TB_BRAND,
+      aspectRatio: "4:5",
+    });
+    expect(longCarouselOk.width).toBe(1080);
+
+    await expect(
+      composeCarouselSlide({
+        slide: {
+          index: 1,
+          role: "body",
+          headline: impossibleHeadline,
+          supportingText: "Short tip.",
+          useProductPhoto: false,
+          useAiBackground: false,
+        },
+        totalSlides: 5,
+        brand: TB_BRAND,
+        aspectRatio: "4:5",
+      })
+    ).rejects.toThrow(/Approved artwork headline cannot fit/i);
+
+    // Actionable recovery plan routes headline validation failures to edit_headline instead of blind retry
+    const failedHeadlinePost = {
+      id: "7b959156-1b44-4492-923f-713592902940",
+      company_id: "46b83ebf-dd3e-495a-a0ef-aed3d0155e0c",
+      platform: "Instagram",
+      content_type: "Image",
+      gate1_status: "approved",
+      gate2_status: "pending",
+      pipeline_stage: "failed",
+      error_code: "validation_failure",
+      error_message:
+        "Composition layout failed validation: Approved artwork headline cannot fit at a readable size — flag for revision instead of truncating with ellipses.",
+      image_url: null,
+      video_url: null,
+      branded_video_url: null,
+      video_operation_id: null,
+      media_provider: null,
+      published_at: null,
+      archived_at: null,
+      scheduled_at: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    } as Parameters<typeof planWorkspaceRecovery>[0];
+    expect(isHeadlineRevisionRequired(failedHeadlinePost)).toBe(true);
+    const plan = planWorkspaceRecovery(failedHeadlinePost);
+    expect(plan.action).toBe("edit_headline");
+    expect(plan.label).toBe("Edit headline & resume");
   }, 20_000);
 });

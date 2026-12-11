@@ -213,16 +213,75 @@ export function briefFromConceptFallback(params: {
 }
 
 function deriveHeadline(concept: string): string {
-  const firstSentence = concept
+  const cleaned = concept
+    .replace(/__PHASE\d+[A-Z0-9_]*__/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // If the concept explicitly quotes a title (e.g. "titled '...'"), prefer it when concise.
+  const quotedTitle = cleaned.match(
+    /(?:titled|headline|called)\s+['"“]([^'"”]{6,60})['"”]/i
+  );
+  if (quotedTitle?.[1]) {
+    const candidate = quotedTitle[1].replace(/[…]+$/g, "").replace(/\.{3,}$/g, "").trim();
+    if (candidate.length >= 6 && candidate.length <= 60) {
+      return candidate;
+    }
+  }
+
+  const firstSentence = cleaned
     .split(/[.!?\n]/)
     .map((part) => part.trim())
     .find((part) => part.length > 0);
   if (!firstSentence) {
-    return "Built for the road ahead";
+    return "Built for the Road Ahead";
   }
-  return firstSentence.length > 72
-    ? `${firstSentence.slice(0, 69).trim()}…`
-    : firstSentence;
+
+  // Concept fields are often editorial meta-descriptions ("A forward-looking New Year
+  // brand storytelling post celebrating..."). Never dump a meta-description or append
+  // ellipses (`…`) onto artwork — derive a crisp, customer-facing headline instead.
+  const isMetaDescription =
+    /^(?:a|an|this)\s+(?:[\w-]+\s*,?\s*){0,5}(?:post|image|video|carousel|reel|story|ad|advertisement|campaign|graphic|visual|concept)\b/i.test(
+      firstSentence
+    );
+  if (isMetaDescription || firstSentence.length > 56) {
+    const lower = cleaned.toLowerCase();
+    if (/\b(new year|2025|2026|2027|fresh start|journey forward)\b/.test(lower)) {
+      return "Drive Into the New Year Strong";
+    }
+    if (/\b(fleet|commercial|logistics|delivery|downtime|b2b)\b/.test(lower)) {
+      return "Keep Your Fleet Moving Strong";
+    }
+    if (/\b(christmas|grand market|holiday|festive|boxing day)\b/.test(lower)) {
+      return "Power Every Holiday Mile";
+    }
+    if (/\b(hybrid|ev|electric)\b/.test(lower)) {
+      return "Powering Jamaica's Hybrid Roads";
+    }
+    if (/\b(suv|pickup|truck|heavy)\b/.test(lower)) {
+      return "Built for Heavy-Duty Island Drives";
+    }
+    if (/\b(heat|tropical|climate|salt|coastal|rain|storm)\b/.test(lower)) {
+      return "Engineered for Jamaican Conditions";
+    }
+    if (/\b(jump\s*starter|portable|emergency)\b/.test(lower)) {
+      return "Be Ready Wherever the Road Leads";
+    }
+    if (isMetaDescription) {
+      return "Built for the Road Ahead";
+    }
+    // Trim cleanly on a word boundary without ever appending ellipses.
+    const words = firstSentence.split(/\s+/);
+    const out: string[] = [];
+    for (const w of words) {
+      const next = out.length > 0 ? `${out.join(" ")} ${w}` : w;
+      if (next.length > 52) break;
+      out.push(w);
+    }
+    return out.join(" ").replace(/[,;:\-–—]+$/, "").trim() || "Built for the Road Ahead";
+  }
+
+  return firstSentence.replace(/[…]+$/g, "").replace(/\.{3,}$/g, "").trim();
 }
 
 /**

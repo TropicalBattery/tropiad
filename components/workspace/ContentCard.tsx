@@ -705,7 +705,11 @@ export function ContentCard({
                   : undefined
               }
               className="text-foreground hover:border-foreground/20 hover:bg-muted"
-              onClick={() => onAction(post, primaryAction)}
+              onClick={() =>
+                primaryAction === "retry" && recovery.action === "edit_headline"
+                  ? onOpen(post)
+                  : onAction(post, primaryAction)
+              }
             >
               {shortApproveLabel}
             </Button>
@@ -837,7 +841,11 @@ export function ContentCard({
               variant="outline"
               disabled={busy}
               className="flex-1 font-medium text-foreground hover:border-foreground/20 hover:bg-muted"
-              onClick={() => onAction(post, primaryAction)}
+              onClick={() =>
+                primaryAction === "retry" && recovery.action === "edit_headline"
+                  ? onOpen(post)
+                  : onAction(post, primaryAction)
+              }
             >
               {shortApproveLabel}
             </Button>

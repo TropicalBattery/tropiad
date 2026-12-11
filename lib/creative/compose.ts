@@ -549,20 +549,130 @@ export async function composeAdvertisement(
     }
   }
 
-  const headlineBlock = shrinkToFit({
+  // Exhaust reasonable text wrapping, readable font sizing (>= tokens.minHeadlineSize),
+  // and expanded/compatible layout regions before failing on headline truncation.
+  const baseHeadlineFont =
+    request.layoutId === "educational_graphic"
+      ? Math.max(tokens.headlineSize, 56)
+      : tokens.headlineSize;
+  const baseMaxLines = request.aspectRatio === "9:16" ? 5 : 4;
+  const fullSafeW = width - tokens.safeLeft - tokens.safeRight;
+
+  type HeadlineFitCandidate = {
+    rect: RectBox;
+    maxLines: number;
+    lineHeight: number;
+  };
+
+  const headlineCandidates: HeadlineFitCandidate[] = [
+    {
+      rect: { ...geometry.headline },
+      maxLines: baseMaxLines,
+      lineHeight: tokens.headlineLineHeight,
+    },
+    {
+      rect: {
+        x: geometry.headline.x,
+        y: geometry.headline.y,
+        w: geometry.headline.w,
+        h: Math.min(
+          Math.round(height * 0.32),
+          Math.max(geometry.headline.h, Math.round(height * 0.28))
+        ),
+      },
+      maxLines: Math.min(6, baseMaxLines + 1),
+      lineHeight: Math.max(1.06, tokens.headlineLineHeight - 0.04),
+    },
+  ];
+
+  // If there is no side-by-side product column blocking the headline band,
+  // allow expanding across the full safe width and slightly higher band.
+  const canUseFullWidthHeadline =
+    !request.product ||
+    !geometry.product ||
+    geometry.headline.y + geometry.headline.h <= geometry.product.y + 8 ||
+    geometry.headline.y >= geometry.product.y + geometry.product.h - 8;
+
+  if (canUseFullWidthHeadline && geometry.headline.w < fullSafeW) {
+    headlineCandidates.push({
+      rect: {
+        x: tokens.safeLeft,
+        y: geometry.headline.y,
+        w: fullSafeW,
+        h: Math.min(
+          Math.round(height * 0.34),
+          Math.max(geometry.headline.h, Math.round(height * 0.3))
+        ),
+      },
+      maxLines: 6,
+      lineHeight: 1.06,
+    });
+  } else if (request.product && geometry.product && geometry.headline.w < fullSafeW * 0.72) {
+    // Compatible layout alternative for narrow product-column headlines:
+    // use a wider upper band above the logo/product midpoint if room permits.
+    const topBandY = Math.max(
+      tokens.safeTop + (logoBox ? logoBox.h + Math.round(tokens.gutter * 0.7) : 0),
+      Math.min(geometry.headline.y, Math.round(height * 0.16))
+    );
+    const maxBandBottom = Math.max(
+      topBandY + Math.round(height * 0.22),
+      geometry.product.y - tokens.gutter
+    );
+    if (maxBandBottom - topBandY >= Math.round(height * 0.18)) {
+      headlineCandidates.push({
+        rect: {
+          x: tokens.safeLeft,
+          y: topBandY,
+          w: fullSafeW,
+          h: Math.min(Math.round(height * 0.3), maxBandBottom - topBandY),
+        },
+        maxLines: 5,
+        lineHeight: 1.06,
+      });
+    }
+  }
+
+  let activeHeadlineRect: RectBox = headlineCandidates[0]!.rect;
+  let headlineBlock = shrinkToFit({
     text: headline,
-    maxWidth: geometry.headline.w,
-    maxHeight: geometry.headline.h,
-    fontSize:
-      request.layoutId === "educational_graphic"
-        ? Math.max(tokens.headlineSize, 56)
-        : tokens.headlineSize,
-    minFontSize: Math.max(18, tokens.minHeadlineSize - 4),
-    lineHeight: tokens.headlineLineHeight,
-    maxLines: request.aspectRatio === "9:16" ? 5 : 4,
+    maxWidth: activeHeadlineRect.w,
+    maxHeight: activeHeadlineRect.h,
+    fontSize: baseHeadlineFont,
+    minFontSize: tokens.minHeadlineSize,
+    lineHeight: headlineCandidates[0]!.lineHeight,
+    maxLines: headlineCandidates[0]!.maxLines,
     fontWeight: 800,
     allowEllipsis: false,
   });
+
+  if (
+    headlineBlock.truncated ||
+    headlineBlock.height > activeHeadlineRect.h ||
+    headlineBlock.width > activeHeadlineRect.w
+  ) {
+    for (const candidate of headlineCandidates.slice(1)) {
+      const attempt = shrinkToFit({
+        text: headline,
+        maxWidth: candidate.rect.w,
+        maxHeight: candidate.rect.h,
+        fontSize: baseHeadlineFont,
+        minFontSize: tokens.minHeadlineSize,
+        lineHeight: candidate.lineHeight,
+        maxLines: candidate.maxLines,
+        fontWeight: 800,
+        allowEllipsis: false,
+      });
+      if (
+        !attempt.truncated &&
+        attempt.height <= candidate.rect.h &&
+        attempt.width <= candidate.rect.w
+      ) {
+        headlineBlock = attempt;
+        activeHeadlineRect = candidate.rect;
+        break;
+      }
+    }
+  }
 
   if (headlineBlock.truncated) {
     console.warn(
@@ -571,9 +681,9 @@ export async function composeAdvertisement(
   }
 
   const headlineBox: RectBox = {
-    x: geometry.headline.x,
-    y: geometry.headline.y,
-    w: Math.min(headlineBlock.width, geometry.headline.w),
+    x: activeHeadlineRect.x,
+    y: activeHeadlineRect.y,
+    w: Math.min(headlineBlock.width, activeHeadlineRect.w),
     h: headlineBlock.height,
   };
 
