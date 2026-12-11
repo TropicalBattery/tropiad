@@ -5,6 +5,7 @@ export type StructuredJsonExtractResult<T> = {
     | "fenced"
     | "balanced"
     | "trailing_comma_fix"
+    | "quote_escape_fix"
     | "truncated_repair";
   truncated: boolean;
 };
@@ -221,6 +222,34 @@ export function parseStructuredJson<T = unknown>(
           return { value, method: "trailing_comma_fix", truncated: attempt.truncated };
         } catch (error2) {
           lastError = error2;
+        }
+      }
+
+      // Narrow, non-destructive repair for a single unescaped closing double
+      // quote immediately before a JSON string terminator (e.g. `...Battery."",`).
+      // Only applied when the payload is NOT truncated so we never salvage
+      // incomplete outputs.
+      if (!attempt.truncated) {
+        const withQuoteFix = attempt.candidate.replace(
+          /([^\s:\[,{])""(\s*[,}\]])/g,
+          '$1\\""$2'
+        );
+        if (withQuoteFix !== attempt.candidate) {
+          try {
+            const value = tryParse(withQuoteFix) as T;
+            if (options?.expectArray && !Array.isArray(value)) {
+              throw new Error("Expected a JSON array.");
+            }
+            if (
+              options?.expectObject &&
+              (typeof value !== "object" || value == null || Array.isArray(value))
+            ) {
+              throw new Error("Expected a JSON object.");
+            }
+            return { value, method: "quote_escape_fix", truncated: false };
+          } catch (error3) {
+            lastError = error3;
+          }
         }
       }
     }

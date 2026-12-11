@@ -4,7 +4,11 @@ import {
   logCostEvent,
 } from "@/lib/agents/cost-tracking";
 import { getRecentRejectionSummary } from "@/lib/agents/rejection-feedback";
-import { parseStructuredJson } from "@/lib/agents/structured-json";
+import {
+  getAnthropicTextBlocks,
+  getAnthropicToolInput,
+  parseStructuredJson,
+} from "@/lib/agents/structured-json";
 import { renderTrendBriefBullets } from "@/lib/agents/trend-scout";
 import type { TrendBrief } from "@/lib/agents/types";
 import type { SuggestedTimeTag } from "@/lib/agents/scheduling-heuristics";
@@ -255,8 +259,7 @@ function buildConceptsSystemPrompt(brand: BrandConfig): string {
     "- Required on every object — use null for Image and Carousel concepts",
     ...(isVideoProductionEnabled()
       ? [
-          "- Required for ALL Video concepts — a short script string or null only for atmospheric/cinematic Video",
-          '- For every Video concept, the concept string MUST end with a VOICE_OVER: tag on the final line (VOICE_OVER: "script" or VOICE_OVER: none). This tag is MANDATORY for Video concepts. Omitting it will cause a pipeline error.',
+          "- Required for ALL Video concepts — set `voice_over` to a short script string (max 15 words), or null only for atmospheric/cinematic Video",
           "- At least 2 of the Video concepts must have a non-null voice_over",
         ]
       : [
@@ -701,10 +704,9 @@ Only add FEATURE_PRODUCT when the concept is specifically about showcasing that 
 
 const VOICE_OVER_INSTRUCTIONS = `
 
-For every VIDEO concept, you MUST end with either:
-VOICE_OVER: "short script here — max 15 words, conversational, brand voice"
-OR
-VOICE_OVER: none
+For every VIDEO concept, set the \`voice_over\` field to either:
+- a short script string (max 15 words, conversational, brand voice), OR
+- null (only for pure atmosphere/mood pieces where music-only is stronger).
 
 Use a voiceover script for AT LEAST 50% of video concepts. Use it when:
 - The concept features a specific product or menu item
@@ -712,16 +714,15 @@ Use a voiceover script for AT LEAST 50% of video concepts. Use it when:
 - A human voice would add warmth or urgency
 - The concept has a clear message to deliver
 
-Use VOICE_OVER: none only when:
+Use voice_over: null only when:
 - Pure atmosphere or cinematic mood piece
 - Behind-the-scenes with no clear message
 - Music-only would be more powerful
 
-Examples:
-VOICE_OVER: "Fresh bowls built right. Your way. Every single time."
-VOICE_OVER: "Father's Day brunch. Sunday. Nine till three. Come through."
-VOICE_OVER: "This is your new office. Free WiFi. Good food. Open late."
-VOICE_OVER: none`;
+Examples of strong voice_over values:
+- "Fresh bowls built right. Your way. Every single time."
+- "Father's Day brunch. Sunday. Nine till three. Come through."
+- "This is your new office. Free WiFi. Good food. Open late."`;
 
 async function getUpcomingHolidaysContext(
   companyId: string,
@@ -942,6 +943,56 @@ export function computeIdeationMaxTokens(expectedConceptCount: number): number {
   );
 }
 
+const SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME = "submit_campaign_concepts";
+
+const SUBMIT_CAMPAIGN_CONCEPTS_TOOL = {
+  name: SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME,
+  description:
+    "Submit the complete weekly campaign post concepts as structured JSON.",
+  input_schema: {
+    type: "object" as const,
+    properties: {
+      concepts: {
+        type: "array" as const,
+        description:
+          "Ordered array of all requested post concepts (7 regular concepts followed by any requested inventory-driven product concepts).",
+        items: {
+          type: "object" as const,
+          properties: {
+            platform: { type: "string" as const },
+            concept: { type: "string" as const },
+            content_type: { type: "string" as const },
+            content_category: {
+              type: "string" as const,
+              enum: ["educational", "promotional", "engagement"],
+            },
+            suggested_time_tag: {
+              type: "string" as const,
+              enum: ["morning", "midday", "evening", "anytime"],
+            },
+            voice_over: {
+              type: ["string", "null"] as const,
+            },
+            creative_brief: {
+              type: "object" as const,
+              additionalProperties: true,
+            },
+          },
+          required: [
+            "platform",
+            "concept",
+            "content_type",
+            "content_category",
+            "suggested_time_tag",
+            "voice_over",
+          ],
+        },
+      },
+    },
+    required: ["concepts"],
+  },
+};
+
 export async function generateConcepts(
   companyId: string,
   runId: string,
@@ -951,10 +1002,15 @@ export async function generateConcepts(
   options?: {
     /** Controlled UAT retry after a failed parse — uses claude_retry budget, not ideation. */
     budgetKey?: "ideation" | "claude_retry";
+    /**
+     * Complete persisted raw_text from an earlier `stop_reason: "end_turn"`
+     * attempt that failed only on JSON escaping. When it parses cleanly into
+     * the exact expected concept count, we reuse it with zero paid API calls.
+     */
+    recoveredRawText?: string | null;
   }
 ): Promise<ConceptResult[]> {
   const brand = await fetchBrandConfig(companyId);
-  const anthropic = getAnthropicClient();
   const rejectionSummary = await getRecentRejectionSummary(companyId);
   const {
     buildCoordinatedPromotionsPromptSection,
@@ -1011,135 +1067,197 @@ export async function generateConcepts(
   }
   systemPrompt += VOICE_OVER_INSTRUCTIONS;
 
-  const { isPhase3ControlledUatEnabled } = await import(
-    "@/lib/phase3-uat/controlled"
-  );
-  const controlledUat = isPhase3ControlledUatEnabled();
-  const budgetKey = options?.budgetKey ?? "ideation";
-  if (controlledUat) {
-    const { consumePhase3ControlledBudget, assertPhase3ClaudeCeiling } =
-      await import("@/lib/phase3-uat/spend");
-    consumePhase3ControlledBudget(
-      budgetKey,
-      budgetKey === "claude_retry"
-        ? "Phase 3 controlled UAT ideation retry"
-        : "Phase 3 controlled UAT ideation"
-    );
-    // Conservative pre-check before the paid call (~$0.25 room required).
-    assertPhase3ClaudeCeiling(0.25, "Phase 3 controlled UAT ideation");
-  }
+  let parsed: RawConceptResult[] | null = null;
 
-  const maxTokens = computeIdeationMaxTokens(expectedConceptCount);
-
-  const response = await anthropic.messages.create({
-    model: CLAUDE_MODEL,
-    max_tokens: maxTokens,
-    system: systemPrompt,
-    messages: [
-      {
-        role: "user",
-        content: buildConceptsUserPrompt(
-          trendBrief,
-          rejectionSummary,
-          hasOverstock ? overstock.postCount : 0
-        ),
-      },
-    ],
-  });
-
-  if (response.usage) {
-    const estimatedCostUsd = estimateClaudeCost(
-      response.usage.input_tokens,
-      response.usage.output_tokens
-    );
-    await logCostEvent({
-      companyId,
-      runId,
-      provider: "claude",
-      model: CLAUDE_MODEL,
-      stepName:
-        budgetKey === "claude_retry" ? "ideation_retry" : "ideation",
-      estimatedCostUsd,
-    });
-    if (controlledUat) {
-      const { recordPhase3ClaudeUsage } = await import("@/lib/phase3-uat/spend");
-      recordPhase3ClaudeUsage({
-        inputTokens: response.usage.input_tokens,
-        outputTokens: response.usage.output_tokens,
-        label:
-          budgetKey === "claude_retry"
-            ? "Phase 3 controlled UAT ideation retry"
-            : "Phase 3 controlled UAT ideation",
-      });
+  // Zero-cost recovery path: if a prior attempt finished cleanly (`end_turn`)
+  // and failed only due to a JSON escaping glitch, recover all complete
+  // concepts deterministically without initiating another paid Claude call.
+  if (options?.recoveredRawText && options.recoveredRawText.trim().length > 0) {
+    try {
+      const recovered = parseJsonFromResponse<RawConceptResult[]>(
+        options.recoveredRawText
+      );
+      if (
+        Array.isArray(recovered) &&
+        recovered.length === expectedConceptCount
+      ) {
+        console.log(
+          `[ideation] Recovered ${recovered.length}/${expectedConceptCount} complete concepts from persisted end_turn response for run ${runId} (0 paid API calls).`
+        );
+        parsed = recovered;
+      }
+    } catch {
+      // Fall through to normal operator-authorized Claude call.
     }
   }
 
-  const textBlock = response.content.find((block) => block.type === "text");
-  if (!textBlock || textBlock.type !== "text") {
-    throw new Error("Claude returned an empty response.");
-  }
+  if (!parsed) {
+    const anthropic = getAnthropicClient();
+    const { isPhase3ControlledUatEnabled } = await import(
+      "@/lib/phase3-uat/controlled"
+    );
+    const controlledUat = isPhase3ControlledUatEnabled();
+    const budgetKey = options?.budgetKey ?? "ideation";
+    if (controlledUat) {
+      const { consumePhase3ControlledBudget, assertPhase3ClaudeCeiling } =
+        await import("@/lib/phase3-uat/spend");
+      consumePhase3ControlledBudget(
+        budgetKey,
+        budgetKey === "claude_retry"
+          ? "Phase 3 controlled UAT ideation retry"
+          : "Phase 3 controlled UAT ideation"
+      );
+      // Conservative pre-check before the paid call (~$0.25 room required).
+      assertPhase3ClaudeCeiling(0.25, "Phase 3 controlled UAT ideation");
+    }
 
-  const rawText = textBlock.text;
-  let rawArtifactPath: string | null = null;
-  if (controlledUat) {
-    const { savePhase3RawArtifact } = await import("@/lib/phase3-uat/artifacts");
-    rawArtifactPath = savePhase3RawArtifact({
-      stage: "ideation",
-      payload: {
-        id: response.id,
-        stop_reason: response.stop_reason,
-        usage: response.usage,
-        content: response.content,
-        text: rawText,
+    const maxTokens = computeIdeationMaxTokens(expectedConceptCount);
+
+    // Use Anthropic structured tool_use so the API enforces valid JSON escaping
+    // and structure (eliminating unescaped-quote and markdown-fence parse failures).
+    const response = await anthropic.messages.create({
+      model: CLAUDE_MODEL,
+      max_tokens: maxTokens,
+      system: systemPrompt,
+      tools: [SUBMIT_CAMPAIGN_CONCEPTS_TOOL],
+      tool_choice: {
+        type: "tool",
+        name: SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME,
       },
-      meta: {
+      messages: [
+        {
+          role: "user",
+          content: buildConceptsUserPrompt(
+            trendBrief,
+            rejectionSummary,
+            hasOverstock ? overstock.postCount : 0
+          ),
+        },
+      ],
+    });
+
+    if (response.usage) {
+      const estimatedCostUsd = estimateClaudeCost(
+        response.usage.input_tokens,
+        response.usage.output_tokens
+      );
+      await logCostEvent({
         companyId,
         runId,
-        budgetKey,
+        provider: "claude",
         model: CLAUDE_MODEL,
-        maxTokens,
-      },
-    });
-  }
-
-  const claudeMeta = {
-    model: CLAUDE_MODEL,
-    stop_reason: response.stop_reason ?? null,
-    max_tokens: maxTokens,
-    input_tokens: response.usage?.input_tokens ?? null,
-    output_tokens: response.usage?.output_tokens ?? null,
-  };
-
-  if (response.stop_reason === "max_tokens") {
-    throw Object.assign(
-      new Error(
-        `Model JSON appears truncated (stop_reason=max_tokens at ${response.usage?.output_tokens ?? maxTokens}/${maxTokens} output tokens); refusing incomplete marketing data.`
-      ),
-      {
-        rawArtifactPath,
-        rawTextPreview: rawText.slice(0, 2000),
-        rawText,
-        claudeMeta,
+        stepName:
+          budgetKey === "claude_retry" ? "ideation_retry" : "ideation",
+        estimatedCostUsd,
+      });
+      if (controlledUat) {
+        const { recordPhase3ClaudeUsage } = await import(
+          "@/lib/phase3-uat/spend"
+        );
+        recordPhase3ClaudeUsage({
+          inputTokens: response.usage.input_tokens,
+          outputTokens: response.usage.output_tokens,
+          label:
+            budgetKey === "claude_retry"
+              ? "Phase 3 controlled UAT ideation retry"
+              : "Phase 3 controlled UAT ideation",
+        });
       }
-    );
-  }
+    }
 
-  let parsed: RawConceptResult[];
-  try {
-    parsed = parseJsonFromResponse<RawConceptResult[]>(rawText);
-  } catch (parseError) {
-    const enriched = Object.assign(
-      parseError instanceof Error
-        ? parseError
-        : new Error(String(parseError)),
-      {
-        rawArtifactPath,
-        rawTextPreview: rawText.slice(0, 2000),
-        rawText,
-        claudeMeta,
-      }
+    const toolInput = getAnthropicToolInput(
+      response.content as Array<{
+        type: string;
+        name?: string;
+        input?: unknown;
+      }>,
+      SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME
     );
-    throw enriched;
+    const textFallback = getAnthropicTextBlocks(
+      response.content as Array<{ type: string; text?: string }>
+    );
+    const rawText = toolInput
+      ? JSON.stringify(toolInput)
+      : textFallback;
+
+    let rawArtifactPath: string | null = null;
+    if (controlledUat) {
+      const { savePhase3RawArtifact } = await import(
+        "@/lib/phase3-uat/artifacts"
+      );
+      rawArtifactPath = savePhase3RawArtifact({
+        stage: "ideation",
+        payload: {
+          id: response.id,
+          stop_reason: response.stop_reason,
+          usage: response.usage,
+          content: response.content,
+          text: rawText,
+        },
+        meta: {
+          companyId,
+          runId,
+          budgetKey,
+          model: CLAUDE_MODEL,
+          maxTokens,
+        },
+      });
+    }
+
+    const claudeMeta = {
+      model: CLAUDE_MODEL,
+      stop_reason: response.stop_reason ?? null,
+      max_tokens: maxTokens,
+      input_tokens: response.usage?.input_tokens ?? null,
+      output_tokens: response.usage?.output_tokens ?? null,
+    };
+
+    if (response.stop_reason === "max_tokens") {
+      throw Object.assign(
+        new Error(
+          `Model JSON appears truncated (stop_reason=max_tokens at ${response.usage?.output_tokens ?? maxTokens}/${maxTokens} output tokens); refusing incomplete marketing data.`
+        ),
+        {
+          rawArtifactPath,
+          rawTextPreview: rawText.slice(0, 2000),
+          rawText,
+          claudeMeta,
+        }
+      );
+    }
+
+    if (
+      toolInput &&
+      typeof toolInput === "object" &&
+      Array.isArray((toolInput as { concepts?: unknown }).concepts)
+    ) {
+      parsed = (toolInput as { concepts: RawConceptResult[] }).concepts;
+    } else {
+      if (!textFallback) {
+        throw Object.assign(new Error("Claude returned an empty response."), {
+          rawArtifactPath,
+          rawTextPreview: "",
+          rawText: "",
+          claudeMeta,
+        });
+      }
+      try {
+        parsed = parseJsonFromResponse<RawConceptResult[]>(textFallback);
+      } catch (parseError) {
+        const enriched = Object.assign(
+          parseError instanceof Error
+            ? parseError
+            : new Error(String(parseError)),
+          {
+            rawArtifactPath,
+            rawTextPreview: textFallback.slice(0, 2000),
+            rawText: textFallback,
+            claudeMeta,
+          }
+        );
+        throw enriched;
+      }
+    }
   }
   if (!Array.isArray(parsed) || parsed.length === 0) {
     throw new Error("Claude response was not a valid concept array.");
@@ -1177,10 +1295,20 @@ export async function generateConcepts(
       );
       const isOverstockExtra = index >= overstockExtraStartIndex;
       const slotIndex = isOverstockExtra ? index - overstockExtraStartIndex : -1;
-      const slot =
-        slotIndex >= 0
-          ? (overstockSlots[slotIndex] ?? overstockSlots[0] ?? null)
+      const referencedSku = featuredProductRef
+        ? extractSkuFromFeaturedRef(featuredProductRef)
+        : null;
+      const matchedSlotBySku =
+        isOverstockExtra && referencedSku
+          ? overstockSlots.find(
+              (s) => s.sku.trim().toUpperCase() === referencedSku.trim().toUpperCase()
+            ) ?? null
           : null;
+      const slot =
+        matchedSlotBySku ??
+        (slotIndex >= 0
+          ? (overstockSlots[slotIndex] ?? overstockSlots[0] ?? null)
+          : null);
       const slotSku = slot?.sku ?? (isOverstockExtra ? (overstock?.skus[slotIndex] ?? overstock?.skus[0] ?? null) : null);
       const coordinatedPromo = slotSku
         ? promoCoordination.coordinatedBySku[slotSku.trim().toUpperCase()]?.promotion ?? null

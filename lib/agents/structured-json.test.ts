@@ -122,6 +122,58 @@ describe("structured-json", () => {
     ).toEqual({ concepts: [1, 2, 3, 4, 5] });
   });
 
+  it("recovers a complete end_turn 10-concept array with a single unescaped closing quote before string terminator", () => {
+    const items = Array.from({ length: 10 }, (_, idx) => {
+      if (idx === 2) {
+        return `{"platform":"Instagram","concept":"Grand Market Eve celebration.\\n\\nVOICE_OVER: \\"Grand Market night — keep the music loud and the lights on. Tropical Battery."","content_type":"Video","content_category":"engagement","suggested_time_tag":"evening","voice_over":"Grand Market night — keep the music loud and the lights on. Tropical Battery.","empty_note":""}`;
+      }
+      return JSON.stringify({
+        platform: idx % 2 === 0 ? "Instagram" : "Facebook",
+        concept: `Concept ${idx + 1}`,
+        content_type: idx >= 7 ? "Image" : idx === 1 || idx === 3 ? "Carousel" : idx === 6 ? "Video" : "Image",
+        content_category: "promotional",
+        suggested_time_tag: "midday",
+        voice_over: null,
+        empty_note: "",
+      });
+    });
+    const raw = "```json\n[\n" + items.join(",\n") + "\n]\n```";
+    const result = parseStructuredJson<Array<{ concept: string; empty_note: string }>>(
+      raw,
+      { expectArray: true }
+    );
+    expect(result.method).toBe("quote_escape_fix");
+    expect(result.truncated).toBe(false);
+    expect(result.value).toHaveLength(10);
+    expect(result.value[2].concept).toContain('Tropical Battery."');
+    expect(result.value[2].empty_note).toBe("");
+    expect(result.value[9].empty_note).toBe("");
+  });
+
+  it("reads submit_campaign_concepts structured tool_use output for max-size 10-concept campaign", () => {
+    const concepts = Array.from({ length: 10 }, (_, i) => ({
+      platform: i % 2 === 0 ? "Instagram" : "Facebook",
+      concept: `Campaign concept ${i + 1}`,
+      content_type: i >= 7 ? "Image" : i === 2 || i === 6 ? "Video" : "Carousel",
+      content_category: "promotional",
+      suggested_time_tag: "morning",
+      voice_over: i === 2 || i === 6 ? "Short punchy script." : null,
+    }));
+    const toolInput = getAnthropicToolInput(
+      [
+        {
+          type: "tool_use",
+          name: "submit_campaign_concepts",
+          input: { concepts },
+        },
+      ],
+      "submit_campaign_concepts"
+    ) as { concepts: unknown[] } | null;
+
+    expect(toolInput).not.toBeNull();
+    expect(toolInput?.concepts).toHaveLength(10);
+  });
+
   it("throws StructuredJsonError on empty input", () => {
     expect(() => parseStructuredJson("")).toThrow(StructuredJsonError);
   });

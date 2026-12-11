@@ -523,13 +523,28 @@ async function handlePendingRun(
       }
     }
 
+    const prevOutput =
+      existingIdeationStep?.output_json &&
+      typeof existingIdeationStep.output_json === "object"
+        ? (existingIdeationStep.output_json as Record<string, unknown>)
+        : null;
+    const recoveredRawText =
+      prevOutput?.stop_reason === "end_turn" &&
+      typeof prevOutput?.raw_text === "string" &&
+      prevOutput.raw_text.trim().length > 0
+        ? prevOutput.raw_text
+        : null;
+
     const concepts = await generateConcepts(
       run.company_id,
       run.id,
       brief,
       run.week_start,
       overstockContext,
-      { budgetKey: ideationBudgetKey }
+      {
+        budgetKey: ideationBudgetKey,
+        recoveredRawText,
+      }
     );
 
     // Post-verified, claim-token-fenced, partial-safe consumption AFTER concepts are persisted
