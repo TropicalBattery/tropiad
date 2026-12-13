@@ -31,10 +31,12 @@ import {
   validateRenderedArtwork,
 } from "@/lib/creative/validate-output";
 import type {
+  CompositionDocumentOverrides,
   CompositionRequest,
   CompositionResult,
   LayoutId,
 } from "@/lib/creative/types";
+import type { LayoutGeometry } from "@/lib/creative/layouts";
 
 function wordCount(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
@@ -70,7 +72,56 @@ function shortenArtworkCta(text: string | null): string | null {
 export type ComposeAdvertisementResult = CompositionResult & {
   warnings: LayoutValidationIssue[];
   backgroundStyle: BackgroundStyleId;
+  placements: {
+    logo: RectBox | null;
+    product: RectBox | null;
+    headline: RectBox | null;
+    supporting: RectBox | null;
+    cta: RectBox | null;
+    facts: RectBox | null;
+  };
+  typography: {
+    headlineFontSize: number;
+    supportingFontSize: number | null;
+    ctaFontSize: number | null;
+  };
 };
+
+function applyDocumentOverrides(
+  geometry: LayoutGeometry,
+  overrides?: CompositionDocumentOverrides | null
+): LayoutGeometry {
+  if (!overrides) return geometry;
+  return {
+    ...geometry,
+    logo: overrides.logo ?? geometry.logo,
+    product:
+      overrides.hideProduct
+        ? null
+        : overrides.product === undefined
+          ? geometry.product
+          : overrides.product,
+    headline: overrides.headline ?? geometry.headline,
+    supporting:
+      overrides.hideSupporting
+        ? null
+        : overrides.supporting === undefined
+          ? geometry.supporting
+          : overrides.supporting,
+    cta:
+      overrides.hideCta
+        ? null
+        : overrides.cta === undefined
+          ? geometry.cta
+          : overrides.cta,
+    factPanel:
+      overrides.hideFacts
+        ? null
+        : overrides.factPanel === undefined
+          ? geometry.factPanel
+          : overrides.factPanel,
+  };
+}
 
 /**
  * Soft contact shadow anchored under the product base (not a detached mid-frame oval).
@@ -242,14 +293,17 @@ export async function composeAdvertisement(
     }
   }
 
-  const geometry = resolveLayoutGeometry({
-    layoutId: request.layoutId,
-    aspectRatio: request.aspectRatio,
-    variationSeed: request.variationSeed,
-    backgroundOverride,
-    hasProduct: Boolean(request.product),
-    hasPhotographicBackground: Boolean(request.backgroundImageBuffer),
-  });
+  const geometry = applyDocumentOverrides(
+    resolveLayoutGeometry({
+      layoutId: request.layoutId,
+      aspectRatio: request.aspectRatio,
+      variationSeed: request.variationSeed,
+      backgroundOverride,
+      hasProduct: Boolean(request.product) && !request.documentOverrides?.hideProduct,
+      hasPhotographicBackground: Boolean(request.backgroundImageBuffer),
+    }),
+    request.documentOverrides
+  );
   const { width, height } = geometry.canvas;
 
   const plateBuffer = request.backgroundImageBuffer
@@ -400,7 +454,12 @@ export async function composeAdvertisement(
   let paddingRatio: number | null = null;
   let productTrimSucceeded = false;
 
-  if (request.product && geometry.product && trimmedProduct) {
+  if (
+    request.product &&
+    geometry.product &&
+    trimmedProduct &&
+    !request.documentOverrides?.hideProduct
+  ) {
     productTrimSucceeded = trimmedProduct.trimmed;
     paddingRatio = trimmedProduct.paddingRatio;
 
@@ -506,7 +565,7 @@ export async function composeAdvertisement(
   }
 
   let logoBox: RectBox | null = null;
-  if (request.logoBuffer) {
+  if (request.logoBuffer && !request.documentOverrides?.hideLogo) {
     const logoFitted = await sharp(request.logoBuffer)
       .resize({
         width: geometry.logo.w,
@@ -552,9 +611,10 @@ export async function composeAdvertisement(
   // Exhaust reasonable text wrapping, readable font sizing (>= tokens.minHeadlineSize),
   // and expanded/compatible layout regions before failing on headline truncation.
   const baseHeadlineFont =
-    request.layoutId === "educational_graphic"
+    request.documentOverrides?.headlineFontSize ??
+    (request.layoutId === "educational_graphic"
       ? Math.max(tokens.headlineSize, 56)
-      : tokens.headlineSize;
+      : tokens.headlineSize);
   const baseMaxLines = request.aspectRatio === "9:16" ? 5 : 4;
   const fullSafeW = width - tokens.safeLeft - tokens.safeRight;
 
@@ -696,14 +756,16 @@ export async function composeAdvertisement(
       : (geometry.supporting ?? geometry.headline).h;
 
   const eduBoost = geometry.layoutId === "educational_graphic";
-  const supportingBlock = supporting
+  const supportingBlock = supporting && !request.documentOverrides?.hideSupporting
     ? shrinkToFit({
         text: supporting,
         maxWidth: (geometry.supporting ?? geometry.headline).w,
         maxHeight: supportingMaxH,
-        fontSize: eduBoost
-          ? Math.max(tokens.supportingSize, 24)
-          : tokens.supportingSize,
+        fontSize:
+          request.documentOverrides?.supportingFontSize ??
+          (eduBoost
+            ? Math.max(tokens.supportingSize, 24)
+            : tokens.supportingSize),
         minFontSize: eduBoost
           ? Math.max(tokens.minSupportingSize, 20)
           : tokens.minSupportingSize,
@@ -785,7 +847,7 @@ export async function composeAdvertisement(
   }
 
   const ctaLabel = cta;
-  let ctaFontSize = tokens.ctaSize;
+  let ctaFontSize = request.documentOverrides?.ctaFontSize ?? tokens.ctaSize;
   let ctaBox: RectBox | null = null;
   let ctaTextWidth = 0;
   if (ctaLabel && geometry.cta) {
@@ -873,28 +935,31 @@ export async function composeAdvertisement(
   // Build pure-vector SVG overlays using bundled Roboto <path> outlines.
   // Separate chrome (CTA pill rect, edu icons) from text paths so post-render
   // validation can inspect exact rendered glyph height, coverage, and contrast.
-  const logoFallbackPath = !request.logoBuffer
-    ? svgTextPath({
-        text: request.companyName,
-        x: geometry.logo.x,
-        y: geometry.logo.y + Math.round(geometry.logo.h * 0.7),
-        fontSize: Math.round(tokens.supportingSize * 1.15),
-        fontWeight: 800,
-        fill: textFill,
-      })
-    : "";
+  const logoFallbackPath =
+    !request.logoBuffer && !request.documentOverrides?.hideLogo
+      ? svgTextPath({
+          text: request.companyName,
+          x: geometry.logo.x,
+          y: geometry.logo.y + Math.round(geometry.logo.h * 0.7),
+          fontSize: Math.round(tokens.supportingSize * 1.15),
+          fontWeight: 800,
+          fill: textFill,
+        })
+      : "";
 
-  const headlinePath = svgTextBlock({
-    x: headlineBox.x,
-    y: headlineBox.y + headlineBlock.fontSize,
-    block: headlineBlock,
-    fill: textFill,
-    fontWeight: 800,
-    shadowOnLightText: Boolean(plateBuffer),
-  });
+  const headlinePath = request.documentOverrides?.hideHeadline
+    ? ""
+    : svgTextBlock({
+        x: headlineBox.x,
+        y: headlineBox.y + headlineBlock.fontSize,
+        block: headlineBlock,
+        fill: textFill,
+        fontWeight: 800,
+        shadowOnLightText: Boolean(plateBuffer),
+      });
 
   const supportingPath =
-    supportingBlock && supportingBox
+    supportingBlock && supportingBox && !request.documentOverrides?.hideSupporting
       ? svgTextBlock({
           x: supportingBox.x,
           y: supportingBox.y + supportingBlock.fontSize,
@@ -1055,5 +1120,18 @@ export async function composeAdvertisement(
     mediaProvider,
     warnings,
     backgroundStyle: geometry.backgroundStyle,
+    placements: {
+      logo: logoBox,
+      product: productBox,
+      headline: headlineBox,
+      supporting: supportingBox,
+      cta: ctaBox,
+      facts: factsBox,
+    },
+    typography: {
+      headlineFontSize: headlineBlock.fontSize,
+      supportingFontSize: supportingBlock?.fontSize ?? null,
+      ctaFontSize: ctaBox ? ctaFontSize : null,
+    },
   };
 }

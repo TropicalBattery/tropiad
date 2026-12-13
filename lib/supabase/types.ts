@@ -1270,6 +1270,199 @@ export type Database = {
           },
         ];
       };
+      // Phase 4A additive (see 20261212120000_phase4a_creative_documents.sql) — optional until migration
+      creative_documents: {
+        Row: {
+          id: string;
+          company_id: string;
+          post_id: string | null;
+          schema_version: number;
+          kind: "still";
+          status: "draft" | "submitted" | "archived";
+          revision: number;
+          layout_id: string;
+          aspect_ratio: string;
+          production_mode: string;
+          creative_style: string | null;
+          document: Json;
+          submitted_version_id: string | null;
+          created_by: string | null;
+          updated_by: string | null;
+          submitted_at: string | null;
+          submitted_by: string | null;
+          archived_at: string | null;
+          archived_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          company_id: string;
+          post_id?: string | null;
+          schema_version?: number;
+          kind?: "still";
+          status?: "draft" | "submitted" | "archived";
+          revision?: number;
+          layout_id: string;
+          aspect_ratio: string;
+          production_mode: string;
+          creative_style?: string | null;
+          document: Json;
+          submitted_version_id?: string | null;
+          created_by?: string | null;
+          updated_by?: string | null;
+          submitted_at?: string | null;
+          submitted_by?: string | null;
+          archived_at?: string | null;
+          archived_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          company_id?: string;
+          post_id?: string | null;
+          schema_version?: number;
+          kind?: "still";
+          status?: "draft" | "submitted" | "archived";
+          revision?: number;
+          layout_id?: string;
+          aspect_ratio?: string;
+          production_mode?: string;
+          creative_style?: string | null;
+          document?: Json;
+          submitted_version_id?: string | null;
+          created_by?: string | null;
+          updated_by?: string | null;
+          submitted_at?: string | null;
+          submitted_by?: string | null;
+          archived_at?: string | null;
+          archived_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "creative_documents_company_id_fkey";
+            columns: ["company_id"];
+            isOneToOne: false;
+            referencedRelation: "companies";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      creative_versions: {
+        Row: {
+          id: string;
+          document_id: string;
+          company_id: string;
+          post_id: string | null;
+          revision: number;
+          schema_version: number;
+          document: Json;
+          preview_storage_path: string | null;
+          final_storage_path: string | null;
+          validation: Json;
+          submitted: boolean;
+          created_by: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          document_id: string;
+          company_id: string;
+          post_id?: string | null;
+          revision: number;
+          schema_version?: number;
+          document: Json;
+          preview_storage_path?: string | null;
+          final_storage_path?: string | null;
+          validation?: Json;
+          submitted?: boolean;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          document_id?: string;
+          company_id?: string;
+          post_id?: string | null;
+          revision?: number;
+          schema_version?: number;
+          document?: Json;
+          preview_storage_path?: string | null;
+          final_storage_path?: string | null;
+          validation?: Json;
+          submitted?: boolean;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "creative_versions_document_id_fkey";
+            columns: ["document_id"];
+            isOneToOne: false;
+            referencedRelation: "creative_documents";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      creative_templates: {
+        Row: {
+          id: string;
+          company_id: string;
+          slug: string;
+          name: string;
+          layout_id: string;
+          aspect_ratio: string;
+          production_mode: string;
+          document: Json;
+          active: boolean;
+          created_by: string | null;
+          updated_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          company_id: string;
+          slug: string;
+          name: string;
+          layout_id: string;
+          aspect_ratio?: string;
+          production_mode?: string;
+          document: Json;
+          active?: boolean;
+          created_by?: string | null;
+          updated_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          company_id?: string;
+          slug?: string;
+          name?: string;
+          layout_id?: string;
+          aspect_ratio?: string;
+          production_mode?: string;
+          document?: Json;
+          active?: boolean;
+          created_by?: string | null;
+          updated_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "creative_templates_company_id_fkey";
+            columns: ["company_id"];
+            isOneToOne: false;
+            referencedRelation: "companies";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: Record<string, never>;
     Functions: Record<string, never>;
@@ -1413,6 +1606,12 @@ export type Promotion = Database["ads"]["Tables"]["promotions"]["Row"];
 export type ProductPhoto = Database["ads"]["Tables"]["product_photos"]["Row"];
 export type ProductPhotoSyncRun =
   Database["ads"]["Tables"]["product_photo_sync_runs"]["Row"];
+export type CreativeDocumentRow =
+  Database["ads"]["Tables"]["creative_documents"]["Row"];
+export type CreativeVersionRow =
+  Database["ads"]["Tables"]["creative_versions"]["Row"];
+export type CreativeTemplateRow =
+  Database["ads"]["Tables"]["creative_templates"]["Row"];
 export type Holiday = Database["ads"]["Tables"]["holidays"]["Row"];
 export type CompanyHoliday =
   Database["ads"]["Tables"]["company_holidays"]["Row"];

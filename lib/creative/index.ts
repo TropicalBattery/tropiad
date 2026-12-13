@@ -9,3 +9,4 @@ export * from "@/lib/creative/design-tokens";
 export * from "@/lib/creative/backgrounds";
 export * from "@/lib/creative/validate-layout";
 export * from "@/lib/creative/product-trim";
+export * from "@/lib/creative/document";

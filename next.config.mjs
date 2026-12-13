@@ -20,6 +20,16 @@ const HEAVY_VIDEO_EXCLUDES = [
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
+  webpack: (config) => {
+    // Konva's Node entry optionally requires the native `canvas` package.
+    // The Creative Center editor is browser-only; keep production builds from
+    // resolving that optional native dependency.
+    config.resolve.alias = {
+      ...config.resolve.alias,
+      canvas: false,
+    };
+    return config;
+  },
   // Next.js 14.2.x: outputFileTracingIncludes, outputFileTracingExcludes, and
   // serverComponentsExternalPackages live under experimental (stabilized in Next.js 15).
   experimental: {
@@ -45,6 +55,29 @@ const nextConfig = {
         "./node_modules/@img/sharp-linux-x64/**/*",
         "./node_modules/@img/sharp-libvips-linux-x64/**/*",
         "./assets/fonts/**/*",
+      ],
+      "/api/creative/documents": [
+        "./node_modules/sharp/**/*",
+        "./node_modules/@img/sharp-linux-x64/**/*",
+        "./node_modules/@img/sharp-libvips-linux-x64/**/*",
+        "./assets/fonts/**/*",
+      ],
+      "/api/creative/documents/[id]/preview": [
+        "./node_modules/sharp/**/*",
+        "./node_modules/@img/sharp-linux-x64/**/*",
+        "./node_modules/@img/sharp-libvips-linux-x64/**/*",
+        "./assets/fonts/**/*",
+      ],
+      "/api/creative/documents/[id]/download": [
+        "./node_modules/sharp/**/*",
+        "./node_modules/@img/sharp-linux-x64/**/*",
+        "./node_modules/@img/sharp-libvips-linux-x64/**/*",
+        "./assets/fonts/**/*",
+      ],
+      "/api/creative/backgrounds": [
+        "./node_modules/sharp/**/*",
+        "./node_modules/@img/sharp-linux-x64/**/*",
+        "./node_modules/@img/sharp-libvips-linux-x64/**/*",
       ],
       "/api/posts/[id]/retry-production": [
         "./node_modules/sharp/**/*",
@@ -115,6 +148,7 @@ const nextConfig = {
       "/api/overstock": HEAVY_VIDEO_EXCLUDES,
       "/api/posts": HEAVY_VIDEO_EXCLUDES,
       "/api/promotions": HEAVY_VIDEO_EXCLUDES,
+      "/api/creative": HEAVY_VIDEO_EXCLUDES,
       "/api/webhook": HEAVY_VIDEO_EXCLUDES,
       "/dashboard": HEAVY_VIDEO_EXCLUDES,
       "/admin": HEAVY_VIDEO_EXCLUDES,

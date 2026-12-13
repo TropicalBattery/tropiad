@@ -6,6 +6,7 @@ import {
   CheckSquare,
   Image as ImageIcon,
   LayoutDashboard,
+  Palette,
   Package,
   RefreshCw,
   Settings,
@@ -55,6 +56,7 @@ export function ClientLayout({
         items: [
           { label: "Dashboard", href: base, icon: LayoutDashboard },
           { label: "Content Workspace", href: `${base}/approve`, icon: CheckSquare },
+          { label: "Creative Center", href: `${base}/creative`, icon: Palette },
           ...(showLiveUat
             ? [
                 {

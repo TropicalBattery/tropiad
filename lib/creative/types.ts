@@ -84,6 +84,30 @@ export type ProductCompositeInput = {
   name?: string | null;
 };
 
+export type CompositionRect = { x: number; y: number; w: number; h: number };
+
+/**
+ * Optional geometry/typography overrides from CreativeDocument.
+ * Campaign production never supplies this; the default layout engine remains unchanged.
+ */
+export type CompositionDocumentOverrides = {
+  logo?: CompositionRect | null;
+  product?: CompositionRect | null;
+  headline?: CompositionRect | null;
+  supporting?: CompositionRect | null;
+  cta?: CompositionRect | null;
+  factPanel?: CompositionRect | null;
+  headlineFontSize?: number;
+  supportingFontSize?: number;
+  ctaFontSize?: number;
+  hideLogo?: boolean;
+  hideProduct?: boolean;
+  hideHeadline?: boolean;
+  hideSupporting?: boolean;
+  hideCta?: boolean;
+  hideFacts?: boolean;
+};
+
 export type CompositionRequest = {
   layoutId: LayoutId;
   aspectRatio: AspectRatio;
@@ -95,6 +119,8 @@ export type CompositionRequest = {
   /** Seed for deterministic layout variation (0–1). */
   variationSeed?: number;
   seasonalAccent?: string | null;
+  /** CreativeDocument layer geometry. Ignored by existing campaign callers. */
+  documentOverrides?: CompositionDocumentOverrides | null;
 };
 
 export type CompositionResult = {
