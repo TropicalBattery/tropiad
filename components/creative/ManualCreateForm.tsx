@@ -2,12 +2,20 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { ImageIcon, LayoutTemplate, Type } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ASPECT_RATIOS, LAYOUT_IDS } from "@/lib/creative/types";
+
+const sectionClass =
+  "rounded-[12px] border-[0.5px] border-[#E5E7EB] bg-white p-4 dark:border-[#2a2a2a] dark:bg-[#161616]";
+const fieldLabelClass =
+  "block text-[13px] text-[#6B7280] dark:text-slate-400";
+const selectClass =
+  "mt-1 h-10 w-full rounded-lg border border-border-subtle bg-bg-surface px-2 text-sm text-[#111111] dark:text-white";
 
 type Photo = {
   id: string;
@@ -116,147 +124,185 @@ export function ManualCreateForm({
 
   return (
     <form
-      className="surface-card mx-auto max-w-3xl space-y-4 p-6"
+      className="mx-auto flex max-w-5xl flex-col gap-3"
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
       }}
     >
       <div>
-        <h1 className="text-xl font-semibold">Create new artwork</h1>
+        <h1 className="text-xl font-semibold text-[#111111] dark:text-white">Create new artwork</h1>
         <p className="text-sm text-muted-foreground">
           Manual creation uses existing layouts and confirmed assets only. No AI providers are called.
         </p>
       </div>
-      <label className="block text-sm">
-        Saved template
-        <select
-          className="mt-1 h-10 w-full rounded-lg border border-border-subtle bg-bg-surface px-2"
-          value={templateId}
-          onChange={(event) => setTemplateId(event.target.value)}
-        >
-          <option value="">Start from a layout</option>
-          {templates.map((template) => (
-            <option key={template.id} value={template.id}>
-              {template.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="block text-sm">
-        Layout
-        <select
-          className="mt-1 h-10 w-full rounded-lg border border-border-subtle bg-bg-surface px-2"
-          value={form.layoutId}
-          onChange={(event) => setForm((current) => ({ ...current, layoutId: event.target.value }))}
-        >
-          {LAYOUT_IDS.map((id) => (
-            <option key={id} value={id}>
-              {id.replaceAll("_", " ")}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="block text-sm">
-        Aspect ratio
-        <select
-          className="mt-1 h-10 w-full rounded-lg border border-border-subtle bg-bg-surface px-2"
-          value={form.aspectRatio}
-          onChange={(event) => setForm((current) => ({ ...current, aspectRatio: event.target.value }))}
-        >
-          {ASPECT_RATIOS.map((ratio) => (
-            <option key={ratio} value={ratio}>
-              {ratio}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="block text-sm">
-        Confirmed product photograph
-        <select
-          className="mt-1 h-10 w-full rounded-lg border border-border-subtle bg-bg-surface px-2"
-          value={form.productPhotoId}
-          onChange={(event) => setForm((current) => ({ ...current, productPhotoId: event.target.value }))}
-        >
-          <option value="">None — layout without a product cutout</option>
-          {photos.map((photo) => (
-            <option key={photo.id} value={photo.id}>
-              {photo.sku ? `${photo.sku} · ` : ""}
-              {photo.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="block text-sm">
-        Programmatic background
-        <select
-          className="mt-1 h-10 w-full rounded-lg border border-border-subtle bg-bg-surface px-2"
-          value={form.backgroundStyle}
-          onChange={(event) =>
-            setForm((current) => ({
-              ...current,
-              backgroundStyle: event.target.value,
-              backgroundPlateUrl: "",
-            }))
-          }
-        >
-          {programmatic.map((style) => (
-            <option key={style} value={style}>
-              {style.replaceAll("_", " ")}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="block text-sm">
-        Existing photographic plate
-        <select
-          className="mt-1 h-10 w-full rounded-lg border border-border-subtle bg-bg-surface px-2"
-          value={form.backgroundPlateUrl}
-          onChange={(event) =>
-            setForm((current) => ({ ...current, backgroundPlateUrl: event.target.value }))
-          }
-        >
-          <option value="">Use programmatic background</option>
-          {backgrounds.map((plate) => (
-            <option key={plate.url} value={plate.url}>
-              {plate.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="block text-sm">
-        Headline
-        <Input
-          value={form.headline}
-          onChange={(event) => setForm((current) => ({ ...current, headline: event.target.value }))}
-          required
-        />
-      </label>
-      <label className="block text-sm">
-        Supporting text
-        <Textarea
-          value={form.supportingText}
-          onChange={(event) => setForm((current) => ({ ...current, supportingText: event.target.value }))}
-        />
-      </label>
-      <label className="block text-sm">
-        CTA
-        <Input
-          value={form.callToAction}
-          onChange={(event) => setForm((current) => ({ ...current, callToAction: event.target.value }))}
-        />
-      </label>
-      <label className="block text-sm">
-        Verified product facts
-        <Textarea
-          value={form.facts}
-          onChange={(event) => setForm((current) => ({ ...current, facts: event.target.value }))}
-          placeholder="One verified fact per line"
-        />
-      </label>
-      <Button type="submit" disabled={busy}>
-        {busy ? "Creating…" : "Create draft"}
-      </Button>
+
+      <section className={sectionClass}>
+        <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#111111] dark:text-white">
+          <LayoutTemplate className="h-4 w-4 text-[#CC2B2B]" aria-hidden />
+          Template and format
+        </h2>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <label className={fieldLabelClass}>
+            Saved template
+            <select
+              className={selectClass}
+              value={templateId}
+              onChange={(event) => setTemplateId(event.target.value)}
+            >
+              <option value="">Start from a layout</option>
+              {templates.map((template) => (
+                <option key={template.id} value={template.id}>
+                  {template.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={fieldLabelClass}>
+            Layout
+            <select
+              className={selectClass}
+              value={form.layoutId}
+              onChange={(event) => setForm((current) => ({ ...current, layoutId: event.target.value }))}
+            >
+              {LAYOUT_IDS.map((id) => (
+                <option key={id} value={id}>
+                  {id.replaceAll("_", " ")}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={fieldLabelClass}>
+            Aspect ratio
+            <select
+              className={selectClass}
+              value={form.aspectRatio}
+              onChange={(event) => setForm((current) => ({ ...current, aspectRatio: event.target.value }))}
+            >
+              {ASPECT_RATIOS.map((ratio) => (
+                <option key={ratio} value={ratio}>
+                  {ratio}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section className={sectionClass}>
+        <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#111111] dark:text-white">
+          <ImageIcon className="h-4 w-4 text-[#CC2B2B]" aria-hidden />
+          Product and background
+        </h2>
+        <div className="grid grid-cols-1 gap-3">
+          <label className={fieldLabelClass}>
+            Confirmed product photograph
+            <select
+              className={selectClass}
+              value={form.productPhotoId}
+              onChange={(event) => setForm((current) => ({ ...current, productPhotoId: event.target.value }))}
+            >
+              <option value="">None — layout without a product cutout</option>
+              {photos.map((photo) => (
+                <option key={photo.id} value={photo.id}>
+                  {photo.sku ? `${photo.sku} · ` : ""}
+                  {photo.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <label className={fieldLabelClass}>
+              Programmatic background
+              <select
+                className={selectClass}
+                value={form.backgroundStyle}
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    backgroundStyle: event.target.value,
+                    backgroundPlateUrl: "",
+                  }))
+                }
+              >
+                {programmatic.map((style) => (
+                  <option key={style} value={style}>
+                    {style.replaceAll("_", " ")}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={fieldLabelClass}>
+              Existing photographic plate
+              <select
+                className={selectClass}
+                value={form.backgroundPlateUrl}
+                onChange={(event) =>
+                  setForm((current) => ({ ...current, backgroundPlateUrl: event.target.value }))
+                }
+              >
+                <option value="">Use programmatic background</option>
+                {backgrounds.map((plate) => (
+                  <option key={plate.url} value={plate.url}>
+                    {plate.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <section className={sectionClass}>
+        <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#111111] dark:text-white">
+          <Type className="h-4 w-4 text-[#CC2B2B]" aria-hidden />
+          Copy
+        </h2>
+        <div className="grid grid-cols-1 gap-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <label className={fieldLabelClass}>
+              Headline
+              <Input
+                className="mt-1"
+                value={form.headline}
+                onChange={(event) => setForm((current) => ({ ...current, headline: event.target.value }))}
+                required
+              />
+            </label>
+            <label className={fieldLabelClass}>
+              CTA
+              <Input
+                className="mt-1"
+                value={form.callToAction}
+                onChange={(event) => setForm((current) => ({ ...current, callToAction: event.target.value }))}
+              />
+            </label>
+          </div>
+          <label className={fieldLabelClass}>
+            Supporting text
+            <Textarea
+              className="mt-1"
+              value={form.supportingText}
+              onChange={(event) => setForm((current) => ({ ...current, supportingText: event.target.value }))}
+            />
+          </label>
+          <label className={fieldLabelClass}>
+            Verified product facts
+            <Textarea
+              className="mt-1"
+              value={form.facts}
+              onChange={(event) => setForm((current) => ({ ...current, facts: event.target.value }))}
+              placeholder="One verified fact per line"
+            />
+          </label>
+        </div>
+      </section>
+
+      <div className="flex justify-end border-t border-[#E5E7EB] pt-3 dark:border-[#2a2a2a]">
+        <Button type="submit" disabled={busy} className="bg-[#CC2B2B] text-white hover:bg-[#B02424]">
+          {busy ? "Creating…" : "Create draft"}
+        </Button>
+      </div>
     </form>
   );
 }
