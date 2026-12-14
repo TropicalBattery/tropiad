@@ -496,6 +496,7 @@ export async function produceVisual(params: ProduceVisualParams): Promise<void> 
         concept,
         contentType,
         brandConfig,
+        standaloneBudget: context?.standaloneBudget,
         context: context ?? {
           companyId,
           postId,

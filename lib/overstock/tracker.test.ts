@@ -349,4 +349,38 @@ describe("buildOverstockCampaignTracker", () => {
       ["sel-dup", "sel-history"]
     );
   });
+
+  it("includes a standalone overstock advertisement with a workspace week that can show it", () => {
+    const entries = buildOverstockCampaignTracker({
+      companySlug: "tropical-battery",
+      selections: [],
+      posts: [
+        makePost({
+          id: "post-standalone",
+          run_id: null,
+          overstock_sku: "96MP805",
+          overstock_selection_id: null,
+          overstock_recommendation_id: null,
+          gate1_status: "approved",
+          gate2_status: "pending",
+          pipeline_stage: "ready",
+        }),
+      ],
+      runWeekById: { "run-1": "2026-12-07" },
+      productNameBySku: { "96MP805": "96MP805 battery" },
+      photos: [activePhoto],
+      reconciliationById: {},
+      canAddToCurrentCampaign: false,
+      currentRunOverstockSkus: new Set(),
+    });
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.sku).toBe("96MP805");
+    expect(entries[0]?.runId).toBeNull();
+    expect(entries[0]?.campaignWeek).toBeNull();
+    expect(entries[0]?.lifecycleStatus).toBe("ready_for_review");
+    expect(entries[0]?.workspaceHref).toBe(
+      "/dashboard/tropical-battery/approve?week=all&postId=post-standalone"
+    );
+  });
 });

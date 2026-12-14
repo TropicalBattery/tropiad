@@ -33,6 +33,8 @@ import {
   type MarketingReadinessResult,
 } from "@/lib/overstock/readiness";
 import { selectReadyForMarketingProducts } from "@/lib/overstock/ready-marketing";
+import { standaloneGenerateLockId } from "@/lib/overstock/standalone-lock";
+import { getStandaloneAdMaxExpenditureUsd } from "@/lib/overstock/generate-ad-now-budget";
 import { scoreOverstockCandidates } from "@/lib/overstock/score";
 import {
   buildOverstockCampaignTracker,
@@ -131,6 +133,7 @@ export default async function ClientOverstockPage({
     lifecycleSelectionsRes,
     lastSyncAt,
     policy,
+    brandConfigRes,
     promotions,
     photosRes,
     overstockPostsRes,
@@ -164,6 +167,11 @@ export default async function ClientOverstockPage({
       .limit(60),
     getLastInventorySyncTimestamp().catch(() => null),
     loadOverstockPolicyConfig(),
+    admin
+      .from("brand_configs")
+      .select("active_platforms")
+      .eq("company_id", company.id)
+      .maybeSingle(),
     loadCompanyPromotions(company.id).catch(() => []),
     admin.from("product_photos").select("*").eq("company_id", company.id),
     admin
@@ -251,8 +259,13 @@ export default async function ClientOverstockPage({
     }
   }
 
+  const campaignQueueSelections = allQueuedSelections.filter((selection) => {
+    const sku = selection.skus[0];
+    if (!sku) return true;
+    return selection.id !== standaloneGenerateLockId(company.id, sku);
+  });
   const queuedSkuSet = new Set(
-    allQueuedSelections.flatMap((s) =>
+    campaignQueueSelections.flatMap((s) =>
       s.skus.map((sku: string) => sku.trim().toUpperCase())
     )
   );
@@ -408,9 +421,12 @@ export default async function ClientOverstockPage({
     });
   }
 
-  const reconciliation = buildQueueReconciliationReport(allQueuedSelections, {
-    validityDays: policy.recommendationValidityDays,
-  });
+  const reconciliation = buildQueueReconciliationReport(
+    campaignQueueSelections,
+    {
+      validityDays: policy.recommendationValidityDays,
+    }
+  );
   const reconciliationById: Record<
     string,
     {
@@ -492,7 +508,7 @@ export default async function ClientOverstockPage({
     lastInventorySyncAt: lastSyncAt,
     inventorySyncStale: syncStaleInfo.stale,
     policy,
-    queuedSelections: allQueuedSelections,
+    queuedSelections: campaignQueueSelections,
     reconciliation,
     trackerEntries: trackerPartition.current,
     trackerHistoryEntries: trackerPartition.history,
@@ -510,6 +526,10 @@ export default async function ClientOverstockPage({
     promoSummaryBySku,
     activePostBySku,
     performanceReport,
+    activePlatforms: Array.isArray(brandConfigRes.data?.active_platforms)
+      ? brandConfigRes.data.active_platforms
+      : ["Instagram", "Facebook"],
+    maxAuthorizedExpenditureUsd: getStandaloneAdMaxExpenditureUsd(),
   };
 
   const tabParam = searchParams?.tab;

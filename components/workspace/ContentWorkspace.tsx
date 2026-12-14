@@ -27,6 +27,7 @@ import {
   buildWorkspaceSummary,
   filterWorkspacePosts,
   groupPostsByStatus,
+  includeSelectedWorkspacePost,
   listWorkspaceWeeks,
   postHasCreativeMedia,
   resolveDefaultWorkspaceWeek,
@@ -174,9 +175,7 @@ function filtersToSearch(
   if (filters.q.trim()) {
     params.set("q", filters.q.trim());
   }
-  if (filters.week !== "all") {
-    params.set("week", filters.week);
-  }
+  params.set("week", filters.week);
   if (filters.includeArchived) {
     params.set("includeArchived", "true");
   }
@@ -384,9 +383,13 @@ export function ContentWorkspace({
         ];
       });
       setFilters((current) => {
-        // Mount recovery loads the current start-week campaign. An operator
-        // who opened another awaiting week must stay on that campaign.
-        if (current.week !== "all" && current.week !== next.weekStart) {
+        // Keep an explicit all-weeks view, including standalone advertisements.
+        // Mount recovery still scopes a campaign-week view to the current start week.
+        if (current.week === "all") {
+          return current;
+        }
+        // An operator who opened another awaiting week must stay on that campaign.
+        if (current.week !== next.weekStart) {
           return current;
         }
         return {
@@ -571,11 +574,15 @@ export function ContentWorkspace({
   const weeks = useMemo(() => listWorkspaceWeeks(contentRuns), [contentRuns]);
   const visiblePosts = useMemo(
     () =>
-      sortWorkspacePosts(
-        filterWorkspacePosts(posts, filters, contentRuns, capabilities),
-        { prioritizeRunId: campaignProgress?.runId ?? null }
+      includeSelectedWorkspacePost(
+        sortWorkspacePosts(
+          filterWorkspacePosts(posts, filters, contentRuns, capabilities),
+          { prioritizeRunId: campaignProgress?.runId ?? null }
+        ),
+        posts,
+        selectedId
       ),
-    [posts, filters, contentRuns, capabilities, campaignProgress?.runId]
+    [posts, filters, contentRuns, capabilities, campaignProgress?.runId, selectedId]
   );
   const statusSections = useMemo(() => {
     const grouped = groupPostsByStatus(visiblePosts);

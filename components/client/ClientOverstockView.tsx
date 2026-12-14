@@ -39,6 +39,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   Table,
   TableBody,
   TableCell,
@@ -58,6 +65,12 @@ import type {
   MarketingReadinessState,
 } from "@/lib/overstock/readiness";
 import type { ReadyForMarketingProduct } from "@/lib/overstock/ready-marketing";
+import {
+  defaultStandaloneAspectRatio,
+  STANDALONE_AD_ASPECT_RATIOS,
+  STANDALONE_AD_COST_ESTIMATE_USD,
+  STANDALONE_AD_MAX_EXPENDITURE_USD,
+} from "@/lib/overstock/generate-ad-now-estimate";
 import {
   campaignWorkspaceHref,
   type CampaignStartEligibility,
@@ -99,6 +112,8 @@ export type OverstockDashboardEnrichment = {
     { id: string; stage: string; validationStatus: string | null }
   >;
   performanceReport: OverstockPerformanceReport;
+  activePlatforms?: string[];
+  maxAuthorizedExpenditureUsd?: number;
 };
 
 type ClientOverstockViewProps = {
@@ -119,6 +134,19 @@ type PendingAddTarget = {
   selectionId?: string;
   recommendationId?: string;
   photoReady: boolean;
+};
+
+type PendingGenerateTarget = {
+  sku: string;
+  productName: string;
+  photoUrl: string | null;
+};
+
+type GeneratedAdLinks = {
+  sku: string;
+  postId: string;
+  viewAdvertisement: string;
+  editInCreativeCenter: string;
 };
 
 type ActiveTab = "recommendations" | "inventory" | "photos" | "performance";
@@ -243,6 +271,13 @@ export function ClientOverstockView({
   const [pendingAddTarget, setPendingAddTarget] =
     useState<PendingAddTarget | null>(null);
   const [addingToCurrent, setAddingToCurrent] = useState(false);
+  const [pendingGenerateTarget, setPendingGenerateTarget] =
+    useState<PendingGenerateTarget | null>(null);
+  const [generatePlatform, setGeneratePlatform] = useState("instagram");
+  const [generateAspectRatio, setGenerateAspectRatio] = useState("4:5");
+  const [generatingAd, setGeneratingAd] = useState(false);
+  const [generateProgress, setGenerateProgress] = useState<string | null>(null);
+  const [generatedAd, setGeneratedAd] = useState<GeneratedAdLinks | null>(null);
 
   const currentCampaign = enrichment?.currentCampaign ?? null;
   const currentCampaignSkuSet = useMemo(
@@ -349,7 +384,90 @@ export function ClientOverstockView({
     visibleItems.length > 0 &&
     visibleItems.every((item) => selected.has(item.sku));
 
-  const actionsBusy = isPending || running || approvingId !== null;
+  const actionsBusy =
+    isPending || running || approvingId !== null || generatingAd;
+
+  const generatePlatformOptions = useMemo(() => {
+    const configured = (enrichment?.activePlatforms ?? [])
+      .map((value) => value.trim().toLowerCase())
+      .filter((value) => value === "instagram" || value === "facebook");
+    return configured.length > 0 ? configured : ["instagram", "facebook"];
+  }, [enrichment?.activePlatforms]);
+
+  async function confirmGenerateAdNow(retry = false): Promise<void> {
+    if (!pendingGenerateTarget || generatingAd) return;
+    setGeneratingAd(true);
+    setGenerateProgress("Revalidating inventory and locking this SKU...");
+    setActionError(null);
+    setSuccessMessage(null);
+    try {
+      const response = await fetch("/api/overstock/generate-ad-now", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          confirmed: true,
+          sku: pendingGenerateTarget.sku,
+          platform: generatePlatform,
+          aspectRatio: generateAspectRatio,
+          retry,
+        }),
+      });
+      const payload = (await response.json()) as {
+        data: {
+          post?: { id: string };
+          links?: {
+            viewAdvertisement?: string;
+            editInCreativeCenter?: string;
+          };
+          message?: string;
+          retryRequired?: boolean;
+          postId?: string;
+          overridable?: boolean;
+        } | null;
+        error: string | null;
+      };
+
+      if (!response.ok || payload.error || !payload.data?.post) {
+        if (response.status === 409 && payload.data?.retryRequired) {
+          throw new Error(
+            payload.error ??
+              "This advertisement failed production. Use Retry production in Content Workspace."
+          );
+        }
+        throw new Error(
+          payload.error ?? "Failed to generate the standalone advertisement."
+        );
+      }
+
+      setGenerateProgress("Advertisement submitted for marketing review.");
+      const links = payload.data.links;
+      if (links?.viewAdvertisement && links.editInCreativeCenter && payload.data.post.id) {
+        setGeneratedAd({
+          sku: pendingGenerateTarget.sku,
+          postId: payload.data.post.id,
+          viewAdvertisement: links.viewAdvertisement,
+          editInCreativeCenter: links.editInCreativeCenter,
+        });
+      }
+      const msg =
+        payload.data.message ??
+        `Generated advertisement for ${pendingGenerateTarget.sku} and submitted it for marketing review.`;
+      setSuccessMessage(msg);
+      toast.success(msg);
+      setPendingGenerateTarget(null);
+      router.refresh();
+    } catch (error) {
+      const msg =
+        error instanceof Error
+          ? error.message
+          : "Failed to generate the standalone advertisement.";
+      setActionError(msg);
+      toast.error(msg);
+    } finally {
+      setGeneratingAd(false);
+      setGenerateProgress(null);
+    }
+  }
 
   const topThree = useMemo(
     () => recommendations.filter((r) => r.rank <= 3),
@@ -999,6 +1117,29 @@ export function ClientOverstockView({
           <Button
             type="button"
             size="sm"
+            disabled={actionsBusy || addingToCurrent || generatingAd}
+            onClick={() => {
+              const platform = generatePlatformOptions.includes("instagram")
+                ? "instagram"
+                : generatePlatformOptions[0] ?? "instagram";
+              setGeneratePlatform(platform);
+              setGenerateAspectRatio(defaultStandaloneAspectRatio(platform));
+              setPendingGenerateTarget({
+                sku: product.sku,
+                productName: product.productName,
+                photoUrl: photo?.url ?? null,
+              });
+            }}
+            className="bg-[#CC2B2B] text-xs text-white hover:bg-[#b02323]"
+          >
+            <Sparkles className="mr-1 h-3.5 w-3.5" />
+            {generatingAd && pendingGenerateTarget?.sku === product.sku
+              ? "Generating ad..."
+              : "Generate Ad Now"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
             variant="outline"
             disabled={actionsBusy || addingToCurrent}
             onClick={() => handleQueueReadyProduct(product.sku)}
@@ -1010,6 +1151,7 @@ export function ClientOverstockView({
             <Button
               type="button"
               size="sm"
+              variant="outline"
               disabled={
                 actionsBusy ||
                 addingToCurrent ||
@@ -1030,7 +1172,7 @@ export function ClientOverstockView({
                   photoReady: Boolean(photo?.confirmedActive),
                 })
               }
-              className="bg-[#CC2B2B] text-xs text-white hover:bg-[#b02323]"
+              className="text-xs"
             >
               <PlusCircle className="mr-1 h-3.5 w-3.5" />
               Add to latest active campaign
@@ -1237,9 +1379,23 @@ export function ClientOverstockView({
         </div>
       ) : null}
       {successMessage ? (
-        <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{successMessage}</span>
+          {generatedAd ? (
+            <>
+              <Link href={generatedAd.viewAdvertisement}>
+                <Button type="button" size="sm" className="text-xs">
+                  View Advertisement
+                </Button>
+              </Link>
+              <Link href={generatedAd.editInCreativeCenter}>
+                <Button type="button" size="sm" variant="outline" className="text-xs">
+                  Edit in Creative Center
+                </Button>
+              </Link>
+            </>
+          ) : null}
         </div>
       ) : null}
       {enrichment && enrichment.promotionConflicts.length > 0 ? (
@@ -1693,6 +1849,133 @@ export function ClientOverstockView({
               }}
             >
               Start generation
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={pendingGenerateTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !generatingAd) {
+            setPendingGenerateTarget(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Generate advertisement now?</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-3 text-sm text-muted-foreground">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#E5E7EB] bg-[#f8fafc]">
+                    {pendingGenerateTarget?.photoUrl ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={pendingGenerateTarget.photoUrl}
+                        alt={pendingGenerateTarget.productName}
+                        className="max-h-full max-w-full object-contain p-1"
+                      />
+                    ) : (
+                      <ImageIcon className="h-6 w-6 text-[#9ca3af]" />
+                    )}
+                  </div>
+                  <div>
+                    <p className="font-semibold text-foreground">
+                      {pendingGenerateTarget?.productName}
+                    </p>
+                    <p className="font-mono text-xs">
+                      {pendingGenerateTarget?.sku}
+                    </p>
+                    <p className="mt-2 text-xs">
+                      The authentic product photograph will be preserved,
+                      including appearance, proportions, label, and branding.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label className="space-y-1 text-xs">
+                    <span className="font-medium text-foreground">Platform</span>
+                    <Select
+                      value={generatePlatform}
+                      onValueChange={(value) => {
+                        setGeneratePlatform(value);
+                        setGenerateAspectRatio(
+                          defaultStandaloneAspectRatio(value)
+                        );
+                      }}
+                      disabled={generatingAd}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {generatePlatformOptions.map((platform) => (
+                          <SelectItem key={platform} value={platform}>
+                            {platform === "facebook" ? "Facebook" : "Instagram"}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </label>
+                  <label className="space-y-1 text-xs">
+                    <span className="font-medium text-foreground">
+                      Aspect ratio
+                    </span>
+                    <Select
+                      value={generateAspectRatio}
+                      onValueChange={setGenerateAspectRatio}
+                      disabled={generatingAd}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {STANDALONE_AD_ASPECT_RATIOS.map((ratio) => (
+                          <SelectItem key={ratio} value={ratio}>
+                            {ratio}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </label>
+                </div>
+                <p>
+                  Estimated generation cost:{" "}
+                  <strong className="text-foreground">
+                    ${STANDALONE_AD_COST_ESTIMATE_USD.total.toFixed(3)}
+                  </strong>
+                  . Maximum authorized expenditure:{" "}
+                  <strong className="text-foreground">
+                    $
+                    {(
+                      enrichment?.maxAuthorizedExpenditureUsd ??
+                      STANDALONE_AD_MAX_EXPENDITURE_USD
+                    ).toFixed(2)}
+                  </strong>
+                  . The finished advertisement will be submitted for marketing
+                  review and will not be published.
+                </p>
+                {generatingAd ? (
+                  <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                    {generateProgress ??
+                      "Generating the advertisement. Please wait..."}
+                  </p>
+                ) : null}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={generatingAd}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={generatingAd}
+              onClick={(event) => {
+                event.preventDefault();
+                void confirmGenerateAdNow();
+              }}
+              className="bg-[#CC2B2B] text-white hover:bg-[#b02323]"
+            >
+              {generatingAd ? "Generating..." : "Confirm & generate ad"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -9,11 +9,17 @@ import {
 } from "@/lib/agents/cost-tracking";
 import type { AgentCostContext } from "@/lib/agents/types";
 import type { BrandConfig } from "@/lib/supabase/types";
+import {
+  countClaudeInputTokens,
+  STANDALONE_VISUAL_PROMPT_MAX_OUTPUT_TOKENS,
+  withStandalonePaidClaudeCall,
+  type StandaloneBudgetController,
+} from "@/lib/overstock/generate-ad-now-budget";
 import { formatIndustries } from "@/lib/validations/brand-config-normalize";
 import { parseVisualAudienceProfile } from "@/lib/validations/visual-audience";
 import type { VisualAudienceProfile } from "@/lib/validations/visual-audience";
 
-const SYSTEM_PROMPT = `You write production-ready prompts for AI image and video generation models used in social media marketing across many industries.
+export const VISUAL_PROMPT_SYSTEM_PROMPT = `You write production-ready prompts for AI image and video generation models used in social media marketing across many industries.
 
 Your prompts must be vivid, specific, realistic, and safe for commercial use.
 
@@ -56,6 +62,7 @@ type WriteVisualPromptParams = {
   contentType: "image" | "video" | "carousel";
   brandConfig: BrandConfig;
   context?: AgentCostContext;
+  standaloneBudget?: StandaloneBudgetController;
 };
 
 function formatColorPalette(brandConfig: BrandConfig): string {
@@ -153,7 +160,7 @@ function buildBusinessContext(brandConfig: BrandConfig): string {
   return lines.join("\n");
 }
 
-function buildUserPrompt(
+export function buildVisualPromptUserPrompt(
   concept: string,
   contentType: WriteVisualPromptParams["contentType"],
   brandConfig: BrandConfig
@@ -260,26 +267,61 @@ export async function writeVisualPrompt(
   params: WriteVisualPromptParams
 ): Promise<string> {
   const { concept, contentType, brandConfig, context } = params;
+  const standaloneBudget = params.standaloneBudget ?? context?.standaloneBudget;
 
   if (!concept.trim()) {
     throw new Error("Concept text is required to write a visual prompt.");
   }
 
   const anthropic = getAnthropicClient();
+  const userPrompt = buildVisualPromptUserPrompt(
+    concept.trim(),
+    contentType,
+    brandConfig
+  );
 
   let response;
   try {
-    response = await anthropic.messages.create({
-      model: CLAUDE_MODEL,
-      max_tokens: 512,
-      system: SYSTEM_PROMPT,
-      messages: [
-        {
-          role: "user",
-          content: buildUserPrompt(concept.trim(), contentType, brandConfig),
-        },
-      ],
-    });
+    const createPrompt = () =>
+      anthropic.messages.create({
+        model: CLAUDE_MODEL,
+        max_tokens: STANDALONE_VISUAL_PROMPT_MAX_OUTPUT_TOKENS,
+        system: VISUAL_PROMPT_SYSTEM_PROMPT,
+        messages: [
+          {
+            role: "user",
+            content: userPrompt,
+          },
+        ],
+      });
+    response = standaloneBudget
+      ? await withStandalonePaidClaudeCall({
+          budget: standaloneBudget,
+          step: "visual_prompt",
+          inputTokens: await countClaudeInputTokens({
+            countTokens: (body) =>
+              anthropic.messages.countTokens(
+                body as unknown as Parameters<
+                  typeof anthropic.messages.countTokens
+                >[0]
+              ),
+            body: {
+              model: CLAUDE_MODEL,
+              system: VISUAL_PROMPT_SYSTEM_PROMPT,
+              messages: [{ role: "user", content: userPrompt }],
+            },
+          }),
+          maxOutputTokens: STANDALONE_VISUAL_PROMPT_MAX_OUTPUT_TOKENS,
+          call: createPrompt,
+          actualCostUsd: (result) =>
+            result.usage
+              ? estimateClaudeCost(
+                  result.usage.input_tokens,
+                  result.usage.output_tokens
+                )
+              : null,
+        })
+      : await createPrompt();
   } catch (error) {
     const message =
       error instanceof Error

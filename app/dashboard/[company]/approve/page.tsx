@@ -3,6 +3,7 @@ import { ContentWorkspace } from "@/components/workspace/ContentWorkspace";
 import { hasPermission } from "@/lib/auth/permissions";
 import { resolveWorkspaceCapabilities } from "@/lib/content/capabilities";
 import {
+  getPostWeekStart,
   parseWorkspaceFilters,
   resolveDefaultWorkspaceWeek,
   selectWorkspaceBaseline,
@@ -130,10 +131,17 @@ export default async function ClientApprovePage({
   const deepLinkedPost = searchParams.postId
     ? enrichedPosts.find((p) => p.id === searchParams.postId) ?? null
     : null;
-  if (deepLinkedPost && !searchParams.week && deepLinkedPost.run_id) {
-    const deepLinkedRun = contentRuns.find((r) => r.id === deepLinkedPost.run_id);
-    if (deepLinkedRun) {
-      filters.week = deepLinkedRun.week_start;
+  if (deepLinkedPost && !searchParams.week) {
+    if (deepLinkedPost.run_id) {
+      const deepLinkedRun = contentRuns.find(
+        (r) => r.id === deepLinkedPost.run_id
+      );
+      if (deepLinkedRun) {
+        filters.week = deepLinkedRun.week_start;
+      }
+    } else {
+      filters.week =
+        getPostWeekStart(deepLinkedPost, contentRuns) ?? "all";
     }
   }
   const deepLinkNeedsArchived = Boolean(

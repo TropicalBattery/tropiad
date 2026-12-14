@@ -27,6 +27,10 @@ import type { Company, ContentRun, Post, Promotion, RunStep } from "@/lib/supaba
 import type { CampaignStartEligibility } from "@/lib/utils/campaign-start";
 import type { ContentMixPercentages } from "@/lib/utils/client-dashboard";
 import {
+  workspaceQueueHref,
+  workspaceReviewHref,
+} from "@/lib/content/workspace";
+import {
   isAwaitingReview,
   isGate2PendingApproval,
   isPublishedThisMonth,
@@ -78,8 +82,7 @@ export function ClientDashboardView({
   activePlatforms,
   scheduledPosts,
 }: ClientDashboardViewProps) {
-  const approveHref = `/dashboard/${slug}/approve`;
-  const approvePostsHref = `/dashboard/${slug}/approve?tab=posts`;
+  const approveHref = workspaceQueueHref(slug);
 
   const awaitingReview = useMemo(
     () => posts.filter(isAwaitingReview),
@@ -177,7 +180,7 @@ export function ClientDashboardView({
                     <AwaitingReviewCard
                       key={post.id}
                       post={post}
-                      reviewHref={approveHref}
+                      reviewHref={workspaceReviewHref(slug, post.id)}
                     />
                   ))}
 
@@ -216,7 +219,11 @@ export function ClientDashboardView({
                       key={post.id}
                       post={post}
                       companyName={company.name}
-                      reviewHref={approvePostsHref}
+                      reviewHref={workspaceReviewHref(
+                        slug,
+                        post.id,
+                        "ready_for_review"
+                      )}
                     />
                   ))}
                 </div>

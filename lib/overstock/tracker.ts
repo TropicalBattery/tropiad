@@ -339,7 +339,11 @@ export function buildOverstockCampaignTracker(params: {
 
     const workspaceHref = matchedPost
       ? `/dashboard/${companySlug}/approve?${new URLSearchParams({
-          ...(campaignWeek ? { week: campaignWeek } : {}),
+          ...(campaignWeek
+            ? { week: campaignWeek }
+            : matchedPost.run_id
+              ? {}
+              : { week: "all" }),
           postId: matchedPost.id,
           ...(needsArchiveScope ? { includeArchived: "true" } : {}),
         }).toString()}`
@@ -410,7 +414,7 @@ export function buildOverstockCampaignTracker(params: {
       post.gate2_status === "rejected" ||
       post.pipeline_stage === "rejected";
     const workspaceHref = `/dashboard/${companySlug}/approve?${new URLSearchParams({
-      ...(campaignWeek ? { week: campaignWeek } : {}),
+      ...(campaignWeek ? { week: campaignWeek } : { week: "all" }),
       postId: post.id,
       ...(needsArchiveScope ? { includeArchived: "true" } : {}),
     }).toString()}`;

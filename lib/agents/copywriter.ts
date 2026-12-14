@@ -24,6 +24,14 @@ import {
 } from "@/lib/creative/capabilities";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { BrandConfig, Json } from "@/lib/supabase/types";
+import { buildBrandVoiceContext } from "@/lib/agents/brand-voice-context";
+import {
+  countClaudeInputTokens,
+  STANDALONE_CAPTION_MAX_OUTPUT_TOKENS,
+  STANDALONE_CONCEPT_MAX_OUTPUT_TOKENS,
+  withStandalonePaidClaudeCall,
+  type StandaloneBudgetController,
+} from "@/lib/overstock/generate-ad-now-budget";
 import { getRelevantHolidays } from "@/lib/utils/holiday-dates";
 import { formatIndustries } from "@/lib/validations/brand-config-normalize";
 import { parseVisualAudienceProfile } from "@/lib/validations/visual-audience";
@@ -85,25 +93,17 @@ function normalizeHashtags(hashtags: string[]): string[] {
   return hashtags.map((tag) => tag.replace(/^#+/, "").trim()).filter(Boolean);
 }
 
-function buildCaptionSystemPrompt(brand: BrandConfig): string {
-  const avoidTopics =
-    brand.topics_to_avoid.length > 0
-      ? brand.topics_to_avoid.join(", ")
-      : "None specified";
-
+export function buildCaptionSystemPrompt(brand: BrandConfig): string {
   const today = new Date().toISOString().slice(0, 10);
 
   return [
     "You are an expert social media copywriter.",
     "Write on-brand captions that match the client's voice exactly.",
     "",
-    "Brand voice foundation:",
-    brand.brand_voice_doc ?? brand.unique_selling_point,
+    buildBrandVoiceContext(brand),
     "",
-    `Tone: ${brand.tone}`,
     `Target audience: ${brand.target_audience}`,
     `Unique selling point: ${brand.unique_selling_point}`,
-    `Topics to avoid: ${avoidTopics}`,
     `Today's date (UTC): ${today}. Reflect current season only when relevant.`,
     "",
     "Caption quality rules:",
@@ -120,7 +120,7 @@ function buildCaptionSystemPrompt(brand: BrandConfig): string {
   ].join("\n");
 }
 
-function buildCaptionUserPrompt(
+export function buildCaptionUserPrompt(
   platform: Platform,
   concept: string
 ): string {
@@ -138,7 +138,7 @@ function buildCaptionUserPrompt(
   ].join("\n");
 }
 
-async function fetchBrandConfig(companyId: string): Promise<BrandConfig> {
+export async function fetchBrandConfig(companyId: string): Promise<BrandConfig> {
   const supabase = createAdminClient();
   const { data, error } = await supabase
     .from("brand_configs")
@@ -159,7 +159,8 @@ export async function generateCaption(
   companyId: string,
   postId: string,
   platform: Platform,
-  concept: string
+  concept: string,
+  options?: { standaloneBudget?: StandaloneBudgetController }
 ): Promise<CaptionResult> {
   const brand = await fetchBrandConfig(companyId);
   const anthropic = getAnthropicClient();
@@ -177,17 +178,49 @@ export async function generateCaption(
     }
   }
 
-  const response = await anthropic.messages.create({
-    model: CLAUDE_MODEL,
-    max_tokens: 1000,
-    system: buildCaptionSystemPrompt(brand),
-    messages: [
-      {
-        role: "user",
-        content: buildCaptionUserPrompt(platform, concept),
-      },
-    ],
-  });
+  const captionSystem = buildCaptionSystemPrompt(brand);
+  const captionUser = buildCaptionUserPrompt(platform, concept);
+  const createCaption = () =>
+    anthropic.messages.create({
+      model: CLAUDE_MODEL,
+      max_tokens: STANDALONE_CAPTION_MAX_OUTPUT_TOKENS,
+      system: captionSystem,
+      messages: [
+        {
+          role: "user",
+          content: captionUser,
+        },
+      ],
+    });
+
+  const response = options?.standaloneBudget
+    ? await withStandalonePaidClaudeCall({
+        budget: options.standaloneBudget,
+        step: "caption",
+        inputTokens: await countClaudeInputTokens({
+          countTokens: (body) =>
+            anthropic.messages.countTokens(
+              body as unknown as Parameters<
+                typeof anthropic.messages.countTokens
+              >[0]
+            ),
+          body: {
+            model: CLAUDE_MODEL,
+            system: captionSystem,
+            messages: [{ role: "user", content: captionUser }],
+          },
+        }),
+        maxOutputTokens: STANDALONE_CAPTION_MAX_OUTPUT_TOKENS,
+        call: createCaption,
+        actualCostUsd: (result) =>
+          result.usage
+            ? estimateClaudeCost(
+                result.usage.input_tokens,
+                result.usage.output_tokens
+              )
+            : null,
+      })
+    : await createCaption();
 
   if (response.usage && isPhase3ControlledUatEnabled()) {
     const { recordPhase3ClaudeUsage } = await import("@/lib/phase3-uat/spend");
@@ -195,6 +228,27 @@ export async function generateCaption(
       inputTokens: response.usage.input_tokens,
       outputTokens: response.usage.output_tokens,
       label: "Phase 3 controlled UAT caption",
+    });
+  }
+
+  if (response.usage) {
+    const supabaseForCost = createAdminClient();
+    const { data: postMeta } = await supabaseForCost
+      .from("posts")
+      .select("run_id")
+      .eq("id", postId)
+      .maybeSingle();
+    await logCostEvent({
+      companyId,
+      runId: postMeta?.run_id ?? null,
+      postId,
+      provider: "claude",
+      model: CLAUDE_MODEL,
+      stepName: "caption",
+      estimatedCostUsd: estimateClaudeCost(
+        response.usage.input_tokens,
+        response.usage.output_tokens
+      ),
     });
   }
 
@@ -240,10 +294,8 @@ function buildConceptsSystemPrompt(brand: BrandConfig): string {
   return [
     "You are a senior social media strategist generating weekly post concepts.",
     "",
-    "Brand voice foundation:",
-    brand.brand_voice_doc ?? brand.unique_selling_point,
+    buildBrandVoiceContext(brand),
     "",
-    `Tone: ${brand.tone}`,
     `Target audience: ${brand.target_audience}`,
     `Industry: ${formatIndustries(brand.industry)}`,
     `Topics to cover: ${brand.topics_to_cover.join(", ") || "General brand themes"}`,
@@ -313,7 +365,7 @@ function buildConceptsSystemPrompt(brand: BrandConfig): string {
   ].join("\n");
 }
 
-function buildIdeationDemographicContext(
+export function buildIdeationDemographicContext(
   profile: VisualAudienceProfile | null
 ): string {
   if (!profile || profile.demographic === "local") {
@@ -358,7 +410,7 @@ function buildConceptsUserPrompt(
   return sections.filter(Boolean).join("\n");
 }
 
-function normalizePlatform(platform: string): string {
+export function normalizePlatform(platform: string): string {
   const normalized = platform.trim().toLowerCase();
   switch (normalized) {
     case "instagram":
@@ -617,7 +669,7 @@ async function getCatalogueContext(companyId: string): Promise<string> {
   return context;
 }
 
-async function getProductLibraryContext(companyId: string): Promise<string> {
+export async function getProductLibraryContext(companyId: string): Promise<string> {
   const supabase = createAdminClient();
   // Only confirmed, active photographs are eligible for inventory-specific ads.
   const { data: activePhotos } = await supabase
@@ -993,9 +1045,9 @@ export function computeIdeationMaxTokens(expectedConceptCount: number): number {
   );
 }
 
-const SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME = "submit_campaign_concepts";
+export const SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME = "submit_campaign_concepts";
 
-const SUBMIT_CAMPAIGN_CONCEPTS_TOOL = {
+export const SUBMIT_CAMPAIGN_CONCEPTS_TOOL = {
   name: SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME,
   description:
     "Submit the complete weekly campaign post concepts as structured JSON.",
@@ -2015,5 +2067,246 @@ export async function generateSingleOverstockConceptForRun(params: {
     postRow,
     featuredProductId,
     hasConfirmedPhoto: Boolean(featuredProductId),
+  };
+}
+
+/**
+ * Generate one standalone overstock advertisement concept.
+ * The returned row is intentionally not campaign-scoped: run_id and
+ * overstock_selection_id stay null so the live company-consistency trigger
+ * can persist the post. Gate 1 is approved by explicit operator confirmation.
+ */
+export async function generateStandaloneOverstockConcept(params: {
+  companyId: string;
+  sku: string;
+  productName: string;
+  platform: string;
+  aspectRatio: string;
+  inventorySnapshot: Record<string, unknown> | null;
+  sellingPrice: number | null;
+  standaloneBudget?: StandaloneBudgetController;
+}): Promise<{
+  postRow: Record<string, unknown>;
+  featuredProductId: string | null;
+  hasConfirmedPhoto: boolean;
+}> {
+  const brand = await fetchBrandConfig(params.companyId);
+  const productLibraryContext = await getProductLibraryContext(params.companyId);
+  const profile = parseVisualAudienceProfile(brand.visual_audience_profile);
+  const demographicContext = buildIdeationDemographicContext(profile);
+  const label = params.productName
+    ? `${params.productName} (SKU ${params.sku})`
+    : `SKU ${params.sku}`;
+  const platformLabel = normalizePlatform(params.platform);
+
+  const systemPrompt = [
+    "You are a senior social media strategist generating one complete static product advertisement.",
+    "",
+    buildBrandVoiceContext(brand),
+    "",
+    `Target audience: ${brand.target_audience}`,
+    `Industry: ${formatIndustries(brand.industry)}`,
+    `Topics to avoid: ${brand.topics_to_avoid.join(", ") || "None specified"}`,
+    `Audience demographic context:\n${demographicContext}`,
+    productLibraryContext,
+    "",
+    creativeBriefPromptContract(),
+    "",
+    "Standalone advertisement instructions:",
+    `- Generate EXACTLY 1 Image concept spotlighting ${label}.`,
+    `- Platform must be ${platformLabel}.`,
+    `- creative_brief.aspect_ratio must be ${params.aspectRatio}.`,
+    "- Use content_type Image, creative_brief.production_mode protected_product, and featured_product_sku matching the SKU.",
+    `- End the concept with: FEATURE_PRODUCT: SKU ${params.sku}.`,
+    "- The finished advertisement must look like a genuine commercial advertisement: authentic product photograph, Tropical Battery branding, AI headline, supporting copy, and a call to action on a professional product-appropriate background.",
+    "- Preserve the actual product appearance, proportions, label, and branding. Never invent packaging.",
+    "- creative_brief.headline, supporting_text, and call_to_action are required and must be concise enough for the artwork.",
+    "- Do not announce excess inventory or overstock clearance.",
+    "- Never disclose stock quantities, valuation, landed cost, invented discounts, invented prices, or unverified branch availability.",
+    params.sellingPrice != null
+      ? `- Authoritative selling price on file is J$${Number(params.sellingPrice).toFixed(0)}. Mention a price only if it improves the advertisement, and never invent a different price or discount.`
+      : "- Selling price is not confirmed. Do not invent a price.",
+    "- Submit exactly 1 item in the submit_campaign_concepts tool array.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const anthropic = getAnthropicClient();
+  const conceptUser = `Generate exactly 1 standalone on-brand static advertisement concept for ${label} on ${platformLabel}.`;
+  const createConcept = () =>
+    anthropic.messages.create({
+      model: CLAUDE_MODEL,
+      max_tokens: STANDALONE_CONCEPT_MAX_OUTPUT_TOKENS,
+      system: systemPrompt,
+      tools: [SUBMIT_CAMPAIGN_CONCEPTS_TOOL],
+      tool_choice: {
+        type: "tool",
+        name: SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME,
+      },
+      messages: [
+        {
+          role: "user",
+          content: conceptUser,
+        },
+      ],
+    });
+
+  const response = params.standaloneBudget
+    ? await withStandalonePaidClaudeCall({
+        budget: params.standaloneBudget,
+        step: "concept",
+        inputTokens: await countClaudeInputTokens({
+          countTokens: (body) =>
+            anthropic.messages.countTokens(
+              body as unknown as Parameters<
+                typeof anthropic.messages.countTokens
+              >[0]
+            ),
+          body: {
+            model: CLAUDE_MODEL,
+            system: systemPrompt,
+            tools: [SUBMIT_CAMPAIGN_CONCEPTS_TOOL],
+            tool_choice: {
+              type: "tool",
+              name: SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME,
+            },
+            messages: [{ role: "user", content: conceptUser }],
+          },
+        }),
+        maxOutputTokens: STANDALONE_CONCEPT_MAX_OUTPUT_TOKENS,
+        call: createConcept,
+        actualCostUsd: (result) =>
+          result.usage
+            ? estimateClaudeCost(
+                result.usage.input_tokens,
+                result.usage.output_tokens
+              )
+            : null,
+      })
+    : await createConcept();
+
+  if (response.usage) {
+    await logCostEvent({
+      companyId: params.companyId,
+      runId: null,
+      provider: "claude",
+      model: CLAUDE_MODEL,
+      stepName: "overstock_generate_ad_now_concept",
+      estimatedCostUsd: estimateClaudeCost(
+        response.usage.input_tokens,
+        response.usage.output_tokens
+      ),
+    });
+  }
+
+  const toolInput = getAnthropicToolInput(
+    response.content as Array<{
+      type: string;
+      name?: string;
+      input?: unknown;
+    }>,
+    SUBMIT_CAMPAIGN_CONCEPTS_TOOL_NAME
+  );
+  const items =
+    toolInput &&
+    typeof toolInput === "object" &&
+    Array.isArray((toolInput as { concepts?: unknown }).concepts)
+      ? ((toolInput as { concepts: RawConceptResult[] }).concepts)
+      : [];
+
+  if (items.length === 0) {
+    throw new Error(
+      "Claude did not return a valid concept for the standalone advertisement."
+    );
+  }
+
+  const raw = items[0];
+  const { cleanConcept, featuredProductRef } = parseConceptForInsert(
+    raw.concept.trim()
+  );
+  const { id: featuredProductId } = await resolveFeaturedProductId(
+    params.companyId,
+    featuredProductRef ?? `SKU ${params.sku}`,
+    { preferredSkus: [params.sku], isOverstockExtra: true }
+  );
+
+  let brief: CreativeBrief | null = parseCreativeBrief(raw.creative_brief);
+  brief = {
+    ...(brief ?? {}),
+    featured_product_sku: params.sku,
+    production_mode: "protected_product",
+    aspect_ratio: params.aspectRatio as CreativeBrief["aspect_ratio"],
+    headline: brief?.headline?.trim() || undefined,
+    supporting_text: brief?.supporting_text ?? null,
+    call_to_action: brief?.call_to_action ?? null,
+    product_preservation_requirements:
+      brief?.product_preservation_requirements ??
+      "Preserve the authentic product photograph, proportions, label, and branding. Do not redraw or restyle the product.",
+    brand_application_requirements:
+      brief?.brand_application_requirements ??
+      "Apply Tropical Battery branding, headline, supporting copy, and call to action as a commercial advertisement.",
+    background_description:
+      brief?.background_description ??
+      "Professional product-appropriate commercial backdrop with clear space for logo and copy.",
+    // Programmatic protected composition is the default commercial background.
+    // AI empty plates remain opt-in through the existing protected-product policy.
+    // This standalone path uses programmatic protected composition only.
+    // Paid or external image fallback is disabled for Generate Ad Now.
+    background_source: "programmatic",
+    layout_id: brief?.layout_id ?? "product_spotlight",
+    creative_style: brief?.creative_style ?? "premium_studio",
+  };
+
+  if (!brief.headline) {
+    throw new Error(
+      "Standalone advertisement concept is missing an artwork headline."
+    );
+  }
+  if (!featuredProductId) {
+    throw new Error(
+      `Confirmed product photograph for SKU ${params.sku} could not be linked. Refusing to generate an advertisement without the authentic photo.`
+    );
+  }
+
+  const conceptWithFeature = cleanConcept.includes("FEATURE_PRODUCT:")
+    ? cleanConcept
+    : `${cleanConcept}\nFEATURE_PRODUCT: SKU ${params.sku}`;
+
+  const postRow: Record<string, unknown> = {
+    company_id: params.companyId,
+    run_id: null,
+    platform: platformLabel,
+    content_type: "Image",
+    content_category: normalizeContentCategory(raw.content_category, 0),
+    concept: conceptWithFeature,
+    featured_product_id: featuredProductId,
+    voice_over_script: null,
+    suggested_time_tag: normalizeSuggestedTimeTag(raw.suggested_time_tag),
+    gate1_status: "approved",
+    gate2_status: "pending",
+    gate1_reviewed_at: new Date().toISOString(),
+    pipeline_stage: "copywriting",
+    hashtags: [] as string[],
+    overstock_recommendation_id: null,
+    overstock_selection_id: null,
+    overstock_sku: params.sku,
+    overstock_slot_index: null,
+    overstock_inventory_snapshot: (params.inventorySnapshot ??
+      null) as Json | null,
+    advertised_price: params.sellingPrice,
+    publication_authorization_status: "none",
+    publish_authorized_at: null,
+    publish_authorized_by: null,
+    scheduled_at: null,
+    creative_brief: brief,
+    production_mode: "protected_product",
+    creative_style: brief.creative_style ?? null,
+    aspect_ratio: params.aspectRatio,
+  };
+
+  return {
+    postRow,
+    featuredProductId,
+    hasConfirmedPhoto: true,
   };
 }

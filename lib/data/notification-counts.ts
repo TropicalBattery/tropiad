@@ -9,6 +9,7 @@ export async function getPendingApprovalCount(companyId: string): Promise<number
     .from("posts")
     .select("*", { count: "exact", head: true })
     .eq("company_id", companyId)
+    .is("archived_at", null)
     .not("pipeline_stage", "in", "(published,rejected,live_uat)")
     .not("concept", "ilike", "%__PHASE23_LIVE_UAT__%")
     .not("concept", "ilike", "%__PHASE24_VAL_UAT__%")

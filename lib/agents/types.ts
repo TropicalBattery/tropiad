@@ -37,6 +37,7 @@ export type AgentCostContext = {
   companyId: string;
   runId?: string;
   postId?: string;
+  standaloneBudget?: import("@/lib/overstock/generate-ad-now-budget").StandaloneBudgetController;
 };
 
 export type ProduceVisualParams = {

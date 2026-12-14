@@ -72,6 +72,31 @@ export async function POST(_request: Request, { params }: RouteContext) {
     }
 
     if (!post.run_id) {
+      if (
+        post.overstock_sku &&
+        !post.overstock_selection_id &&
+        post.content_type.trim().toLowerCase() === "image"
+      ) {
+        const { resumeStandaloneAdvertisement } = await import(
+          "@/lib/overstock/generate-ad-now"
+        );
+        const { createStandaloneGenerateDeps } = await import(
+          "@/lib/overstock/standalone-deps"
+        );
+        const deps = await createStandaloneGenerateDeps({
+          companyId: post.company_id,
+          operatorEmail: null,
+        });
+        const recovered = await resumeStandaloneAdvertisement(post.id, deps);
+        if (!recovered.ok) {
+          return apiError(recovered.error, recovered.httpStatus, recovered.meta);
+        }
+        return apiSuccess({
+          post: recovered.data.post,
+          advanced: true,
+          message: recovered.data.message,
+        });
+      }
       return apiError("Post is not attached to a campaign run.", 409);
     }
 

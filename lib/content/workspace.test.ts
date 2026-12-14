@@ -8,11 +8,14 @@ import {
   getNextActionLabel,
   getPostHeadline,
   getPostWeekStart,
+  includeSelectedWorkspacePost,
   listWorkspaceWeeks,
   parseWorkspaceFilters,
   resolveDefaultWorkspaceWeek,
   selectWorkspaceBaseline,
   sortWorkspacePosts,
+  workspaceQueueHref,
+  workspaceReviewHref,
   type WorkspaceRun,
 } from "@/lib/content/workspace";
 import {
@@ -171,6 +174,65 @@ describe("filterWorkspacePosts", () => {
       filterWorkspacePosts(all, { week: "2026-11-30" }, runs).map((p) => p.id)
     ).toEqual(["review"]);
   });
+
+  it("includes a standalone advertisement when week is all or its created week", () => {
+    const standalone = makePost({
+      id: "standalone",
+      run_id: null,
+      overstock_sku: "96MP805",
+      created_at: "2026-12-14T16:00:00.000Z",
+      gate1_status: "approved",
+      gate2_status: "pending",
+      pipeline_stage: "ready",
+      image_url: "https://cdn.example/standalone.jpg",
+    });
+    expect(
+      filterWorkspacePosts([standalone], { week: "all", status: "all" }, runs).map(
+        (post) => post.id
+      )
+    ).toEqual(["standalone"]);
+    expect(
+      filterWorkspacePosts(
+        [standalone],
+        { week: "2026-12-14", status: "all" },
+        runs
+      ).map((post) => post.id)
+    ).toEqual(["standalone"]);
+    expect(
+      filterWorkspacePosts(
+        [standalone],
+        { week: "2026-12-07", status: "all" },
+        runs
+      ).map((post) => post.id)
+    ).toEqual([]);
+    expect(
+      includeSelectedWorkspacePost(
+        [],
+        [standalone],
+        standalone.id
+      ).map((post) => post.id)
+    ).toEqual(["standalone"]);
+  });
+
+  it("builds review links that open the selected advertisement across campaign weeks", () => {
+    expect(workspaceReviewHref("tropical-battery", "post-standalone")).toBe(
+      "/dashboard/tropical-battery/approve?week=all&postId=post-standalone"
+    );
+    expect(
+      workspaceReviewHref(
+        "tropical-battery",
+        "post-standalone",
+        "ready_for_review"
+      )
+    ).toBe(
+      "/dashboard/tropical-battery/approve?week=all&status=ready_for_review&postId=post-standalone"
+    );
+    expect(
+      workspaceQueueHref("tropical-battery", { status: "ready_for_review" })
+    ).toBe(
+      "/dashboard/tropical-battery/approve?week=all&status=ready_for_review"
+    );
+  });
 });
 
 describe("getPostWeekStart", () => {
@@ -316,6 +378,30 @@ describe("getAvailableActions", () => {
     expect(getAvailableActions(produced, { canAuthorize: false })).toContain(
       "edit_creative"
     );
+  });
+
+  it("keeps standalone advertisements reviewable, editable, and authorizable", () => {
+    const standalone = makePost({
+      run_id: null,
+      overstock_sku: "96MP805",
+      content_type: "Image",
+      image_url: "https://example.test/econo.jpg",
+      gate1_status: "approved",
+      gate2_status: "pending",
+      pipeline_stage: "ready",
+    });
+    expect(getAvailableActions(standalone, { canAuthorize: false })).toEqual([
+      "approve_creative",
+      "request_changes",
+      "edit_creative",
+      "archive",
+    ]);
+    expect(
+      getAvailableActions(
+        { ...standalone, gate2_status: "approved" },
+        { canAuthorize: true }
+      )
+    ).toContain("authorize_publication");
   });
 });
 

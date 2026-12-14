@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useRunNowPipeline } from "@/lib/hooks/use-run-now-pipeline";
 import type { ContentRun, Post, RunStep } from "@/lib/supabase/types";
+import { workspaceQueueHref } from "@/lib/content/workspace";
 import {
   campaignWorkspaceHref,
   type CampaignStartEligibility,
@@ -305,7 +306,7 @@ const QUICK_ACTIONS = [
   },
   {
     label: "Review Pending Posts",
-    href: (slug: string) => `/dashboard/${slug}/approve`,
+    href: (slug: string) => workspaceQueueHref(slug, { status: "ready_for_review" }),
     icon: CheckSquare,
   },
   {

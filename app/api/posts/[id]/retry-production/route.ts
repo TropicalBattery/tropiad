@@ -413,6 +413,32 @@ export async function POST(request: Request, { params }: RouteContext) {
 
     if (updatedPost.run_id && !isDemoMode()) {
       kickAdvanceRun(updatedPost.run_id);
+    } else if (
+      !updatedPost.run_id &&
+      updatedPost.overstock_sku &&
+      !updatedPost.overstock_selection_id &&
+      !isDemoMode()
+    ) {
+      const { resumeStandaloneAdvertisement } = await import(
+        "@/lib/overstock/generate-ad-now"
+      );
+      const { createStandaloneGenerateDeps } = await import(
+        "@/lib/overstock/standalone-deps"
+      );
+      const deps = await createStandaloneGenerateDeps({
+        companyId,
+        operatorEmail: null,
+      });
+      const recovered = await resumeStandaloneAdvertisement(postId, deps);
+      if (!recovered.ok) {
+        return apiError(recovered.error, recovered.httpStatus, recovered.meta);
+      }
+      return apiSuccess({
+        post: recovered.data.post,
+        restartedFrom: "standalone_recovery",
+        message: recovered.data.message,
+        demoMode: false,
+      });
     }
 
     return apiSuccess({

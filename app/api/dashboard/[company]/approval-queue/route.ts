@@ -33,6 +33,7 @@ export async function GET(_request: Request, { params }: RouteContext) {
       .from("posts")
       .select("*")
       .eq("company_id", companyId)
+      .is("archived_at", null)
       .not("pipeline_stage", "in", "(published,rejected)")
       .not("concept", "ilike", "%__PHASE23_LIVE_UAT__%")
       .not("concept", "ilike", "%__PHASE24_VAL_UAT__%")

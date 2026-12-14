@@ -113,6 +113,46 @@ export function isWorkspaceTypeFilter(
   return TYPE_FILTERS.includes(value as WorkspaceTypeFilter);
 }
 
+/** Approval Center link that keeps the selected advertisement in scope. */
+export function workspaceReviewHref(
+  companySlug: string,
+  postId: string,
+  status?: WorkspaceStatusFilter
+): string {
+  return workspaceQueueHref(companySlug, { postId, status });
+}
+
+/** Approval Center list link that includes standalone advertisements. */
+export function workspaceQueueHref(
+  companySlug: string,
+  options: {
+    postId?: string | null;
+    status?: WorkspaceStatusFilter;
+  } = {}
+): string {
+  const params = new URLSearchParams({ week: "all" });
+  if (options.status && options.status !== DEFAULT_WORKSPACE_FILTERS.status) {
+    params.set("status", options.status);
+  }
+  if (options.postId) {
+    params.set("postId", options.postId);
+  }
+  return `/dashboard/${companySlug}/approve?${params.toString()}`;
+}
+
+/** Keep an explicitly selected advertisement visible when a week filter would hide it. */
+export function includeSelectedWorkspacePost(
+  visible: Post[],
+  posts: Post[],
+  selectedPostId: string | null | undefined
+): Post[] {
+  if (!selectedPostId || visible.some((post) => post.id === selectedPostId)) {
+    return visible;
+  }
+  const selected = posts.find((post) => post.id === selectedPostId);
+  return selected ? [selected, ...visible] : visible;
+}
+
 /** Parse URLSearchParams-like input; unknown values fall back to defaults. */
 export function parseWorkspaceFilters(
   params: URLSearchParams | Record<string, string | undefined>
