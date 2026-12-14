@@ -8,6 +8,14 @@ import {
 import { canAccessOperatorTools } from "@/lib/auth/roles";
 import { getCompanyPageContext } from "@/lib/data/company-page";
 import { filterVisibleContentRuns } from "@/lib/live-uat/isolation";
+import {
+  getActiveControlledUatWeekStart,
+  isPhase3ControlledUatEnabled,
+} from "@/lib/phase3-uat/controlled";
+import {
+  resolveCampaignStartEligibility,
+  resolveCampaignStartWeek,
+} from "@/lib/utils/campaign-start";
 import { loadOverstockPolicyConfig } from "@/lib/overstock/config";
 import {
   buildOverstockPerformanceReport,
@@ -24,8 +32,11 @@ import {
   isInventorySyncStale,
   type MarketingReadinessResult,
 } from "@/lib/overstock/readiness";
+import { selectReadyForMarketingProducts } from "@/lib/overstock/ready-marketing";
+import { scoreOverstockCandidates } from "@/lib/overstock/score";
 import {
   buildOverstockCampaignTracker,
+  partitionOverstockTrackerEntries,
   type TrackerPostInput,
   type TrackerSelectionInput,
 } from "@/lib/overstock/tracker";
@@ -37,6 +48,7 @@ import { loadCompanyPromotions } from "@/lib/promotions/server";
 import {
   getLatestRecommendations,
   getOverstockItems,
+  getOverstockScoringCandidates,
   getQueuedSelection,
   type OverstockItem,
   type OverstockRecommendation,
@@ -44,6 +56,7 @@ import {
 } from "@/lib/queries/overstock";
 import { createAdminClient } from "@/lib/supabase/server";
 import type { ProductPhoto } from "@/lib/supabase/types";
+import { getJamaicaWeekStartIso } from "@/lib/utils/dashboard";
 
 type PageProps = {
   params: { company: string };
@@ -170,7 +183,21 @@ export default async function ClientOverstockPage({
   const visibleRuns = filterVisibleContentRuns(recentRunsRes.data ?? [], {
     showControlledUat: false,
   });
-  const currentRunStatus = visibleRuns[0]?.status ?? null;
+  const { calendarWeekStart: startCalendarWeek, targetWeek: campaignStartWeek } =
+    resolveCampaignStartWeek({
+      controlledUatEnabled: isPhase3ControlledUatEnabled(),
+      uatWeekStart: getActiveControlledUatWeekStart(),
+    });
+  const campaignStart = resolveCampaignStartEligibility({
+    calendarWeekStart: startCalendarWeek,
+    targetWeek: campaignStartWeek,
+    // Local controlled UAT must see the isolated UAT run so start eligibility
+    // matches createWeeklyRun. Production isolation still hides 2099 weeks.
+    runs: isPhase3ControlledUatEnabled()
+      ? (recentRunsRes.data ?? [])
+      : visibleRuns,
+  });
+  const currentRunStatus = campaignStart.currentWeekRun?.status ?? null;
   const runWeekById: Record<string, string> = {};
   for (const run of visibleRuns) {
     runWeekById[run.id] = run.week_start;
@@ -423,6 +450,34 @@ export default async function ClientOverstockPage({
     ),
     currentRunOverstockSkus,
   });
+  const trackerPartition = partitionOverstockTrackerEntries(trackerEntries);
+
+  const calendarWeekStart = getJamaicaWeekStartIso();
+  const calendarWeekHasCampaign = visibleRuns.some(
+    (run) => run.week_start === calendarWeekStart
+  );
+
+  let scoreBySku: Record<string, { opportunityScore: number; rank: number }> =
+    {};
+  try {
+    const scored = scoreOverstockCandidates(
+      await getOverstockScoringCandidates(company.id)
+    );
+    scoreBySku = Object.fromEntries(
+      scored.map((row) => [
+        row.sku.trim().toUpperCase(),
+        { opportunityScore: row.opportunity_score, rank: row.rank },
+      ])
+    );
+  } catch {
+    scoreBySku = {};
+  }
+
+  const readyForMarketing = selectReadyForMarketingProducts({
+    items,
+    readinessBySku,
+    scoreBySku,
+  });
 
   const expiredOrDisqualifiedCount = lifecycleSelections.filter((s) =>
     ["cancelled", "expired", "disqualified", "superseded"].includes(s.status)
@@ -439,8 +494,13 @@ export default async function ClientOverstockPage({
     policy,
     queuedSelections: allQueuedSelections,
     reconciliation,
-    trackerEntries,
+    trackerEntries: trackerPartition.current,
+    trackerHistoryEntries: trackerPartition.history,
     currentCampaign,
+    calendarWeekStart,
+    calendarWeekHasCampaign,
+    campaignStart,
+    readyForMarketing,
     expiredOrDisqualifiedCount,
     activeOverstockCampaignCount: activePosts.length,
     photoConfirmRequiredCount,

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildOverstockCampaignTracker,
+  partitionOverstockTrackerEntries,
   type TrackerPostInput,
   type TrackerSelectionInput,
 } from "@/lib/overstock/tracker";
@@ -272,6 +273,80 @@ describe("buildOverstockCampaignTracker", () => {
     expect(entries[0].lifecycleStatus).toBe("failed_or_rejected");
     expect(entries[0].workspaceHref).toBe(
       "/dashboard/tropical-battery/approve?week=2026-12-07&postId=p-rej&includeArchived=true"
+    );
+  });
+
+  it("keeps one current status per SKU and moves duplicate and older rows to history", () => {
+    const entries = buildOverstockCampaignTracker({
+      companySlug: "tropical-battery",
+      selections: [
+        makeSel({
+          id: "sel-history",
+          status: "consumed",
+          skus: ["FRZ-TBF-24X300ML-D3"],
+          created_at: "2026-09-09T17:36:37Z",
+          source_recommendation_id: null,
+        }),
+        makeSel({
+          id: "sel-campaign",
+          status: "consumed",
+          skus: ["FRZ-TBF-24X300ML-D3"],
+          consumed_by_run_id: "run-1",
+          created_at: "2026-12-08T16:08:03Z",
+          source_recommendation_id: "rec-dec",
+        }),
+        makeSel({
+          id: "sel-dup",
+          status: "queued",
+          skus: ["FRZ-TBF-24X300ML-D3"],
+          created_at: "2026-12-08T16:08:13Z",
+          source_recommendation_id: "rec-dup",
+        }),
+        makeSel({
+          id: "sel-queued",
+          status: "queued",
+          skus: ["96V-LP12-4.5"],
+          created_at: "2026-12-11T01:14:29Z",
+        }),
+      ],
+      posts: [
+        makePost({
+          id: "post-frz",
+          overstock_sku: "FRZ-TBF-24X300ML-D3",
+          overstock_selection_id: "sel-campaign",
+          overstock_recommendation_id: "rec-dec",
+          featured_product_id: null,
+        }),
+      ],
+      runWeekById: { "run-1": "2026-12-07" },
+      productNameBySku: {
+        "FRZ-TBF-24X300ML-D3": "Brake fluid",
+        "96V-LP12-4.5": "LP12 battery",
+      },
+      photos: [],
+      reconciliationById: {
+        "sel-dup": {
+          recommendedAction: "supersede_duplicate",
+          duplicateOfId: "sel-newer",
+          isExpired: false,
+          note: "Duplicate SKU",
+        },
+      },
+      canAddToCurrentCampaign: false,
+      currentRunOverstockSkus: new Set(["FRZ-TBF-24X300ML-D3"]),
+    });
+
+    const partitioned = partitionOverstockTrackerEntries(entries);
+    expect(partitioned.current.map((entry) => entry.sku).sort()).toEqual([
+      "96V-LP12-4.5",
+      "FRZ-TBF-24X300ML-D3",
+    ]);
+    expect(
+      partitioned.current.find((entry) => entry.sku === "FRZ-TBF-24X300ML-D3")
+        ?.postId
+    ).toBe("post-frz");
+    expect(partitioned.history.map((entry) => entry.selectionId).sort()).toEqual(
+      ["sel-dup", "sel-history"]
     );
   });
 });

@@ -57,6 +57,11 @@ import type {
   MarketingReadinessResult,
   MarketingReadinessState,
 } from "@/lib/overstock/readiness";
+import type { ReadyForMarketingProduct } from "@/lib/overstock/ready-marketing";
+import {
+  campaignWorkspaceHref,
+  type CampaignStartEligibility,
+} from "@/lib/utils/campaign-start";
 import type { OverstockTrackerEntry } from "@/lib/overstock/tracker";
 import type { PromotionConflict } from "@/lib/promotions/coordination";
 import type {
@@ -73,7 +78,12 @@ export type OverstockDashboardEnrichment = {
   queuedSelections: QueueSelectionRecord[];
   reconciliation: QueueReconciliationItem[];
   trackerEntries?: OverstockTrackerEntry[];
+  trackerHistoryEntries?: OverstockTrackerEntry[];
   currentCampaign?: CurrentActiveCampaignInfo | null;
+  calendarWeekStart?: string;
+  calendarWeekHasCampaign?: boolean;
+  campaignStart?: CampaignStartEligibility;
+  readyForMarketing?: ReadyForMarketingProduct[];
   expiredOrDisqualifiedCount: number;
   activeOverstockCampaignCount: number;
   photoConfirmRequiredCount: number;
@@ -209,8 +219,11 @@ export function ClientOverstockView({
   const approveHref = `/dashboard/${slug}/approve`;
   const promotionsHref = `/dashboard/${slug}/promotions`;
   const { running, runNow } = useRunNowPipeline(slug);
-  const runWouldFeatureOverstock =
-    currentRunStatus == null || currentRunStatus === "pending";
+  const campaignStart = enrichment?.campaignStart;
+  const [confirmCampaignStart, setConfirmCampaignStart] = useState(false);
+  const canStartOrRecover = campaignStart
+    ? campaignStart.action === "start" || campaignStart.action === "recover"
+    : currentRunStatus == null || currentRunStatus === "pending";
 
   const [activeTab, setActiveTab] = useState<ActiveTab>(initialTab);
   const [onlyOver12, setOnlyOver12] = useState(false);
@@ -447,6 +460,45 @@ export function ClientOverstockView({
           error instanceof Error ? error.message : "Failed to queue selection.";
         setActionError(msg);
         toast.error(msg);
+      }
+    });
+  }
+
+  function handleQueueReadyProduct(sku: string) {
+    setActionError(null);
+    setSuccessMessage(null);
+    setApprovingId(sku);
+    startTransition(async () => {
+      try {
+        const response = await fetch("/api/overstock/queue", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            skus: [sku],
+            postCount: 1,
+            email: userEmail,
+          }),
+        });
+        const payload = (await response.json()) as {
+          data: QueuedOverstockSelection | null;
+          error: string | null;
+        };
+        if (!response.ok || payload.error || !payload.data) {
+          throw new Error(payload.error ?? "Failed to queue selection.");
+        }
+        setQueued(payload.data);
+        setSuccessMessage(
+          `Queued ${sku} for the next weekly campaign.`
+        );
+        toast.success(`${sku} queued for the next campaign.`);
+        router.refresh();
+      } catch (error) {
+        const msg =
+          error instanceof Error ? error.message : "Failed to queue selection.";
+        setActionError(msg);
+        toast.error(msg);
+      } finally {
+        setApprovingId(null);
       }
     });
   }
@@ -764,10 +816,10 @@ export function ClientOverstockView({
                   }
                   title={
                     currentCampaignSkuSet.has(primarySku)
-                      ? `${primarySku} is already in the current campaign (${currentCampaign.weekStart}).`
+                      ? `${primarySku} is already in the latest active campaign (${currentCampaign.weekStart}).`
                       : currentCampaign.remainingSlots <= 0
-                        ? `Current campaign (${currentCampaign.weekStart}) has reached the weekly cap (${currentCampaign.existingOverstockCount}/${currentCampaign.maxWeeklyOverstockConcepts}).`
-                        : `Generate 1 additional overstock concept for week ${currentCampaign.weekStart} into Gate 1 review.`
+                        ? `Latest active campaign (${currentCampaign.weekStart}) has reached the weekly cap (${currentCampaign.existingOverstockCount}/${currentCampaign.maxWeeklyOverstockConcepts}).`
+                        : `Generate 1 additional overstock concept for latest active campaign week ${currentCampaign.weekStart} into Gate 1 review.`
                   }
                   onClick={() =>
                     setPendingAddTarget({
@@ -815,6 +867,180 @@ export function ClientOverstockView({
     );
   }
 
+  function renderReadyProductCard(product: ReadyForMarketingProduct) {
+    const skuKey = product.sku.trim().toUpperCase();
+    const readiness = enrichment?.readinessBySku[skuKey];
+    const photo = enrichment?.photoPreviewBySku[skuKey];
+    const promoSummary = enrichment?.promoSummaryBySku[skuKey];
+    const isQueueing = approvingId === product.sku;
+    const incomingDelta = Math.max(
+      0,
+      product.stockPosition - product.quantityAvailable
+    );
+
+    return (
+      <Card
+        key={product.sku}
+        className="flex flex-col justify-between border-[#E5E7EB] border-l-4 border-l-emerald-600 bg-white p-4 dark:border-[#2a2a2a] dark:bg-[#161616]"
+      >
+        <div className="space-y-3">
+          <div className="flex items-start gap-3">
+            <div className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#E5E7EB] bg-[#f8fafc] dark:border-[#2a2a2a] dark:bg-[#1f1f1f]">
+              {photo?.url ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={photo.url}
+                  alt={product.productName}
+                  className="max-h-full max-w-full object-contain p-1"
+                />
+              ) : (
+                <ImageIcon className="h-6 w-6 text-[#9ca3af]" />
+              )}
+              {photo?.confirmedActive ? (
+                <span
+                  title="Confirmed & active product photograph"
+                  className="absolute bottom-0.5 right-0.5 rounded bg-emerald-600 px-1 py-0.5 text-[9px] font-semibold text-white"
+                >
+                  OK
+                </span>
+              ) : null}
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                  Ready
+                </span>
+                <span className="font-mono text-xs font-semibold text-[#111111] dark:text-white">
+                  {product.sku}
+                </span>
+                {product.opportunityScore != null ? (
+                  <span className="ml-auto rounded-md bg-slate-900 px-2 py-0.5 text-xs font-semibold tabular-nums text-white dark:bg-slate-100 dark:text-slate-900">
+                    Score {Math.round(product.opportunityScore)}/100
+                  </span>
+                ) : null}
+              </div>
+              <h4
+                className="mt-1 truncate text-sm font-semibold text-[#111111] dark:text-white"
+                title={product.productName}
+              >
+                {product.productName}
+              </h4>
+              {readiness ? (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                      readinessBadgeStyle(readiness.state)
+                    )}
+                    title={readiness.reasons.join(" ")}
+                  >
+                    {readiness.label}
+                  </span>
+                  {incomingDelta > 0 ? (
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-[#6b7280] dark:bg-[#222] dark:text-slate-400">
+                      +{formatNumber(incomingDelta)} incoming (not advertised)
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 rounded-lg bg-[#f8fafc] p-2.5 text-xs dark:bg-[#0f0f0f] sm:grid-cols-4">
+            <div>
+              <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+                Available (Local)
+              </p>
+              <p className="font-semibold tabular-nums text-[#111111] dark:text-white">
+                {formatNumber(product.quantityAvailable)}
+              </p>
+            </div>
+            <div>
+              <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+                Total Position
+              </p>
+              <p className="font-semibold tabular-nums text-[#111111] dark:text-white">
+                {formatNumber(product.stockPosition)}
+              </p>
+            </div>
+            <div>
+              <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+                Months of Cover
+              </p>
+              <p className="font-semibold tabular-nums text-[#111111] dark:text-white">
+                {product.monthsOfCover.toFixed(1)} mo
+              </p>
+            </div>
+            <div>
+              <p className="text-[10px] text-[#6b7280] dark:text-slate-400">
+                Excess Value
+              </p>
+              <p className="font-semibold tabular-nums text-[#111111] dark:text-white">
+                {formatCurrencyJMD(product.excessValueLocal)}
+              </p>
+              <p className="text-[10px] tabular-nums text-[#6b7280] dark:text-slate-400">
+                {formatNumber(product.excessUnits)} excess units
+              </p>
+            </div>
+          </div>
+
+          {promoSummary ? (
+            <div className="flex items-start gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+              <Tag className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                <strong>Coordinated Promotion:</strong> {promoSummary}
+              </span>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#E5E7EB] pt-3 dark:border-[#2a2a2a]">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={actionsBusy || addingToCurrent}
+            onClick={() => handleQueueReadyProduct(product.sku)}
+            className="text-xs"
+          >
+            {isQueueing ? "Queueing..." : "Queue for next campaign"}
+          </Button>
+          {currentCampaign ? (
+            <Button
+              type="button"
+              size="sm"
+              disabled={
+                actionsBusy ||
+                addingToCurrent ||
+                currentCampaign.remainingSlots <= 0 ||
+                currentCampaignSkuSet.has(skuKey)
+              }
+              title={
+                currentCampaignSkuSet.has(skuKey)
+                  ? `${product.sku} is already in the latest active campaign (${currentCampaign.weekStart}).`
+                  : currentCampaign.remainingSlots <= 0
+                    ? `Latest active campaign (${currentCampaign.weekStart}) has reached the weekly cap (${currentCampaign.existingOverstockCount}/${currentCampaign.maxWeeklyOverstockConcepts}).`
+                    : `Generate 1 additional overstock concept for latest active campaign week ${currentCampaign.weekStart} into Gate 1 review.`
+              }
+              onClick={() =>
+                setPendingAddTarget({
+                  sku: product.sku,
+                  productName: product.productName,
+                  photoReady: Boolean(photo?.confirmedActive),
+                })
+              }
+              className="bg-[#CC2B2B] text-xs text-white hover:bg-[#b02323]"
+            >
+              <PlusCircle className="mr-1 h-3.5 w-3.5" />
+              Add to latest active campaign
+            </Button>
+          ) : null}
+        </div>
+      </Card>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -853,16 +1079,28 @@ export function ClientOverstockView({
             />
             {isAnalyzing ? "Analyzing..." : "Refresh Analysis"}
           </Button>
-          {queued && runWouldFeatureOverstock ? (
+          {canStartOrRecover ? (
             <Button
               type="button"
               size="sm"
-              disabled={actionsBusy}
-              onClick={() => void runNow()}
+              disabled={actionsBusy || running}
+              onClick={() => setConfirmCampaignStart(true)}
               className="bg-[#CC2B2B] text-white hover:bg-[#b02323]"
             >
               <Play className="mr-1.5 h-4 w-4" />
-              {running ? "Starting..." : "Run Weekly Campaign"}
+              {running
+                ? "Starting..."
+                : campaignStart?.action === "recover"
+                  ? "Recover campaign"
+                  : "Run Weekly Campaign"}
+            </Button>
+          ) : campaignStart?.currentWeekRun ? (
+            <Button asChild type="button" size="sm" variant="outline">
+              <Link href={campaignWorkspaceHref(slug, campaignStart.targetWeek)}>
+                {campaignStart.action === "progress"
+                  ? "View campaign progress"
+                  : "View current campaign"}
+              </Link>
             </Button>
           ) : null}
         </div>
@@ -1019,13 +1257,83 @@ export function ClientOverstockView({
         </div>
       ) : null}
 
+      {enrichment?.calendarWeekStart ? (
+        <Card className="border-[#E5E7EB] bg-white p-4 dark:border-[#2a2a2a] dark:bg-[#161616]">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <p className="text-[11px] font-medium text-[#6b7280] dark:text-slate-400">
+                Current calendar week
+              </p>
+              <p className="mt-1 text-sm font-semibold text-[#111111] dark:text-white">
+                {enrichment.calendarWeekStart}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-medium text-[#6b7280] dark:text-slate-400">
+                Latest active campaign week
+              </p>
+              <p className="mt-1 text-sm font-semibold text-[#111111] dark:text-white">
+                {currentCampaign?.weekStart ?? "None"}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-medium text-[#6b7280] dark:text-slate-400">
+                Overstock campaign capacity
+              </p>
+              <p className="mt-1 text-sm font-semibold text-[#111111] dark:text-white">
+                {currentCampaign
+                  ? `${currentCampaign.existingOverstockCount}/${currentCampaign.maxWeeklyOverstockConcepts} used · ${currentCampaign.remainingSlots} remaining`
+                  : "No active campaign"}
+              </p>
+            </div>
+          </div>
+          {campaignStart && !campaignStart.canStartNewCampaign ? (
+            <p className="mt-3 text-xs text-[#6b7280] dark:text-slate-400">
+              A campaign already exists for week {campaignStart.targetWeek}.{" "}
+              <Link
+                href={campaignWorkspaceHref(slug, campaignStart.targetWeek)}
+                className="font-semibold text-[#CC2B2B] underline"
+              >
+                {campaignStart.action === "progress"
+                  ? "View progress"
+                  : campaignStart.action === "recover"
+                    ? "Open recovery"
+                    : "View campaign"}
+              </Link>
+              .
+            </p>
+          ) : (
+            <p className="mt-3 text-xs text-[#6b7280] dark:text-slate-400">
+              No campaign exists for the current calendar week{" "}
+              {enrichment.calendarWeekStart}. An older campaign awaiting approval
+              does not block this week.{" "}
+              <Link
+                href={`/dashboard/${slug}`}
+                className="font-semibold text-[#CC2B2B] underline"
+              >
+                Open the campaign creation workflow
+              </Link>
+              .
+            </p>
+          )}
+          {campaignStart &&
+          campaignStart.targetWeek !== enrichment.calendarWeekStart ? (
+            <p className="mt-2 text-xs text-[#6b7280] dark:text-slate-400">
+              Local controlled UAT start target is week {campaignStart.targetWeek}.
+            </p>
+          ) : null}
+        </Card>
+      ) : null}
+
       {/* Full-Lifecycle Overstock Campaign Tracker */}
       {enrichment ? (
         <OverstockQueueReconciliationPanel
           queuedSelections={enrichment.queuedSelections}
           reconciliation={enrichment.reconciliation}
           trackerEntries={enrichment.trackerEntries}
+          trackerHistoryEntries={enrichment.trackerHistoryEntries}
           currentCampaign={currentCampaign}
+          calendarWeekStart={enrichment.calendarWeekStart}
           maxWeeklyOverstockConcepts={
             enrichment.policy.maxWeeklyOverstockConcepts
           }
@@ -1084,6 +1392,29 @@ export function ClientOverstockView({
       {/* Tab 1: Recommendations & Marketing Readiness */}
       {activeTab === "recommendations" ? (
         <div className="space-y-6">
+          <section className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-sm font-semibold uppercase tracking-wider text-[#6b7280] dark:text-slate-400">
+                Ready for Marketing ({enrichment?.readyForMarketing?.length ?? 0})
+              </h2>
+              <span className="text-xs text-[#6b7280] dark:text-slate-400">
+                Confirmed active photograph, live overstock eligibility, and no
+                queue or campaign block
+              </span>
+            </div>
+            {(enrichment?.readyForMarketing?.length ?? 0) === 0 ? (
+              <Card className="border-[#E5E7EB] bg-white px-4 py-6 text-sm text-[#6b7280] dark:border-[#2a2a2a] dark:bg-[#161616] dark:text-slate-400">
+                No overstock products currently meet marketing readiness.
+              </Card>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                {(enrichment?.readyForMarketing ?? []).map((product) =>
+                  renderReadyProductCard(product)
+                )}
+              </div>
+            )}
+          </section>
+
           {recommendations.length === 0 ? (
             <Card className="border-[#E5E7EB] bg-white px-6 py-12 text-center dark:border-[#2a2a2a] dark:bg-[#161616]">
               <Layers className="mx-auto mb-3 h-8 w-8 text-[#9ca3af]" />
@@ -1201,10 +1532,10 @@ export function ClientOverstockView({
                       : currentCampaignSkuSet.has(
                             selectedItems[0].sku.trim().toUpperCase()
                           )
-                        ? `${selectedItems[0].sku} is already in week ${currentCampaign.weekStart}.`
+                        ? `${selectedItems[0].sku} is already in latest active campaign week ${currentCampaign.weekStart}.`
                         : currentCampaign.remainingSlots <= 0
-                          ? `Weekly overstock limit (${currentCampaign.maxWeeklyOverstockConcepts}) reached for ${currentCampaign.weekStart}.`
-                          : `Generate 1 additional overstock concept for week ${currentCampaign.weekStart} into Gate 1 review.`
+                          ? `Weekly overstock limit (${currentCampaign.maxWeeklyOverstockConcepts}) reached for latest active campaign week ${currentCampaign.weekStart}.`
+                          : `Generate 1 additional overstock concept for latest active campaign week ${currentCampaign.weekStart} into Gate 1 review.`
                   }
                   onClick={() => {
                     const item = selectedItems[0];
@@ -1339,6 +1670,33 @@ export function ClientOverstockView({
       {activeTab === "performance" && enrichment ? (
         <OverstockPerformancePanel report={enrichment.performanceReport} />
       ) : null}
+
+      <AlertDialog
+        open={confirmCampaignStart}
+        onOpenChange={setConfirmCampaignStart}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Confirm paid campaign generation</AlertDialogTitle>
+            <AlertDialogDescription>
+              Start paid campaign generation for week{" "}
+              {campaignStart?.targetWeek ?? enrichment?.calendarWeekStart}? This
+              begins trend research and concept generation. An older campaign
+              awaiting approval stays unchanged.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                void runNow({ confirmed: true });
+              }}
+            >
+              Start generation
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Explicit operator confirmation before paid single-concept addition */}
       <AlertDialog

@@ -47,14 +47,6 @@ class CampaignApiError extends Error {
   }
 }
 
-function readStoredRunId(): string | null {
-  try {
-    return window.sessionStorage.getItem(STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
-
 function writeStoredRunId(runId: string | null) {
   try {
     if (runId) {
@@ -379,12 +371,33 @@ export function useCampaignGeneration(
     }
   }, [clientResuming, processOnce]);
 
-  const startCampaign = useCallback(async () => {
+  const inspectCampaign = useCallback(
+    async (runId: string | null) => {
+      if (!runId) {
+        await applyProgress(null, { announceTerminal: false });
+        return;
+      }
+      const next = await fetchProgress(runId);
+      if (next) {
+        await applyProgress(next, { announceTerminal: false });
+      }
+    },
+    [applyProgress, fetchProgress]
+  );
+
+  const startCampaign = useCallback(async (options?: { confirmed?: boolean }) => {
     if (!companySlug) {
       toast.error("Client slug is missing.");
       return;
     }
     if (inFlightStart.current) return;
+
+    if (!options?.confirmed) {
+      const confirmed = window.confirm(
+        "Start paid campaign generation for the current campaign week? This begins trend research and concept generation."
+      );
+      if (!confirmed) return;
+    }
 
     inFlightStart.current = true;
     setStarting(true);
@@ -450,8 +463,9 @@ export function useCampaignGeneration(
     let cancelled = false;
     (async () => {
       try {
-        const stored = readStoredRunId();
-        const next = await fetchProgress(stored);
+        // Default progress to the current campaign week. A stored older run
+        // must not hide or block the current week's start eligibility.
+        const next = await fetchProgress(null);
         if (!cancelled && next) {
           await applyProgress(next, { announceTerminal: false });
           if (onCampaignStartedRef.current) {
@@ -642,6 +656,7 @@ export function useCampaignGeneration(
     starting,
     progress: displayProgress,
     startCampaign,
+    inspectCampaign,
     dismissProgress,
     authorizeIdeationRetry,
     authorizeResearchRetry,

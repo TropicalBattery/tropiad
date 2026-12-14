@@ -24,6 +24,7 @@ import { DashboardStatCard } from "@/components/client/dashboard/DashboardStatCa
 import { PromotionsWidget } from "@/components/client/dashboard/PromotionsWidget";
 import { ReadyForApprovalPreviewCard } from "@/components/shared/ReadyForApprovalPreviewCard";
 import type { Company, ContentRun, Post, Promotion, RunStep } from "@/lib/supabase/types";
+import type { CampaignStartEligibility } from "@/lib/utils/campaign-start";
 import type { ContentMixPercentages } from "@/lib/utils/client-dashboard";
 import {
   isAwaitingReview,
@@ -51,6 +52,7 @@ type ClientDashboardViewProps = {
   posts: Post[];
   contentRun: ContentRun | null;
   runSteps: RunStep[];
+  campaignStart: CampaignStartEligibility;
   contentMix: ContentMixPercentages;
   promotions?: Promotion[] | null;
   activePlatforms: string[];
@@ -70,6 +72,7 @@ export function ClientDashboardView({
   posts,
   contentRun,
   runSteps,
+  campaignStart,
   contentMix,
   promotions,
   activePlatforms,
@@ -288,6 +291,7 @@ export function ClientDashboardView({
               contentRun={contentRun}
               runSteps={runSteps}
               posts={posts}
+              campaignStart={campaignStart}
             />
             <ContentMixChart mix={contentMix} />
             <QuickActionsWidget slug={slug} />

@@ -2,9 +2,17 @@ import { ClientDashboardView } from "@/components/client/ClientDashboardView";
 import { ClientLayout } from "@/components/layout/ClientLayout";
 import { getCompanyPageContext } from "@/lib/data/company-page";
 import { filterVisibleContentRuns } from "@/lib/live-uat/isolation";
-import { isPhase3WorkspaceUatVisible } from "@/lib/phase3-uat/controlled";
+import {
+  getActiveControlledUatWeekStart,
+  isPhase3ControlledUatEnabled,
+  isPhase3WorkspaceUatVisible,
+} from "@/lib/phase3-uat/controlled";
 import { createAdminClient } from "@/lib/supabase/server";
 import type { Promotion, RunStep } from "@/lib/supabase/types";
+import {
+  resolveCampaignStartEligibility,
+  resolveCampaignStartWeek,
+} from "@/lib/utils/campaign-start";
 import { buildContentMixPercentages } from "@/lib/utils/client-dashboard";
 import { getTodayIso } from "@/lib/validations/promotions";
 
@@ -85,10 +93,21 @@ export default async function ClientDashboardPage({ params }: PageProps) {
     ? (promotionsResult.data as Promotion[])
     : [];
 
+  const visibleRuns = filterVisibleContentRuns(contentRunsResult.data ?? [], {
+    showControlledUat,
+  });
+  const { calendarWeekStart, targetWeek } = resolveCampaignStartWeek({
+    controlledUatEnabled: isPhase3ControlledUatEnabled(),
+    uatWeekStart: getActiveControlledUatWeekStart(),
+  });
+  const campaignStart = resolveCampaignStartEligibility({
+    calendarWeekStart,
+    targetWeek,
+    runs: visibleRuns,
+  });
   const contentRun =
-    filterVisibleContentRuns(contentRunsResult.data ?? [], {
-      showControlledUat,
-    })[0] ?? null;
+    visibleRuns.find((run) => run.id === campaignStart.currentWeekRun?.id) ??
+    null;
   let runSteps: RunStep[] = [];
 
   if (contentRun) {
@@ -114,6 +133,7 @@ export default async function ClientDashboardPage({ params }: PageProps) {
         posts={postsResult.data ?? []}
         contentRun={contentRun}
         runSteps={runSteps}
+        campaignStart={campaignStart}
         contentMix={contentMix}
         promotions={promotions}
         activePlatforms={brandResult.data?.active_platforms ?? []}

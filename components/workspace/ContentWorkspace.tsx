@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AlertTriangle, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -205,6 +206,7 @@ export function ContentWorkspace({
   initialPromotionsById = {},
   previewMode = false,
 }: ContentWorkspaceProps) {
+  const router = useRouter();
   const [posts, setPosts] = useState<Post[]>(initialPosts);
   const [contentRuns, setContentRuns] =
     useState<WorkspaceRun[]>(initialContentRuns);
@@ -352,6 +354,7 @@ export function ContentWorkspace({
     starting: creatingCampaign,
     progress: campaignProgress,
     startCampaign,
+    inspectCampaign,
     dismissProgress,
     authorizeIdeationRetry,
     authorizeResearchRetry,
@@ -380,30 +383,68 @@ export function ContentWorkspace({
           ...current,
         ];
       });
-      setFilters((current) => ({
-        ...current,
-        week: next.weekStart,
-        includeArchived: false,
-      }));
+      setFilters((current) => {
+        // Mount recovery loads the current start-week campaign. An operator
+        // who opened another awaiting week must stay on that campaign.
+        if (current.week !== "all" && current.week !== next.weekStart) {
+          return current;
+        }
+        return {
+          ...current,
+          week: next.weekStart,
+          includeArchived: false,
+        };
+      });
       await refresh();
     },
     onIdeasReady: async () => {
       await refresh();
       if (defaultPreferredWeek && !initialSelectedPostId) {
-        setFilters((current) => ({
-          ...current,
-          week: defaultPreferredWeek,
-          includeArchived: false,
-        }));
+        setFilters((current) => {
+          // Keep an explicitly selected older campaign week in view.
+          if (
+            current.week !== "all" &&
+            current.week !== defaultPreferredWeek
+          ) {
+            return current;
+          }
+          return {
+            ...current,
+            week: defaultPreferredWeek,
+            includeArchived: false,
+          };
+        });
       }
     },
     enabled: !previewMode && !demoMode,
   });
 
+  const currentWeekRun =
+    contentRuns.find((run) => run.week_start === defaultPreferredWeek) ?? null;
   const isCampaignActive =
     creatingCampaign ||
     clientResuming ||
     Boolean(campaignProgress && !campaignProgress.terminal);
+
+  useEffect(() => {
+    if (previewMode || demoMode) return;
+    if (filters.week === "all") return;
+    const selectedRun = contentRuns.find(
+      (run) => run.week_start === filters.week
+    );
+    const selectedRunId = selectedRun?.id ?? null;
+    if ((campaignProgress?.runId ?? null) === selectedRunId) return;
+    void inspectCampaign(selectedRunId).catch(() => {
+      // Progress inspection is read-only and must not start generation.
+    });
+  }, [
+    campaignProgress?.runId,
+    contentRuns,
+    demoMode,
+    filters.week,
+    inspectCampaign,
+    previewMode,
+  ]);
 
   const scopedCampaignSummary = useMemo<ScopedCampaignSummary | undefined>(() => {
     if (!campaignProgress) return undefined;
@@ -434,10 +475,6 @@ export function ContentWorkspace({
 
   const showCampaignBanner = useMemo(() => {
     if (!campaignProgress) return false;
-    // Always show active, failed, or stalled progress regardless of week filter.
-    if (!campaignProgress.terminal || campaignProgress.health !== "complete") {
-      return true;
-    }
     if (filters.week === "all") return true;
     const runWeek = contentRuns.find(
       (run) => run.id === campaignProgress.runId
@@ -579,6 +616,13 @@ export function ContentWorkspace({
       action: WorkspaceActionKey,
       payload?: WorkspaceActionPayload
     ): Promise<boolean> => {
+      if (action === "edit_creative") {
+        router.push(
+          `/dashboard/${companySlug}/creative/from-post/${post.id}`
+        );
+        return true;
+      }
+
       const request = actionRequest(post, action, payload);
       if (!request) {
         return false;
@@ -629,7 +673,7 @@ export function ContentWorkspace({
         setBusyId(null);
       }
     },
-    [refresh]
+    [companySlug, refresh, router]
   );
 
   function patchFilters(patch: Partial<Filters>) {
@@ -661,26 +705,35 @@ export function ContentWorkspace({
           <Button
             type="button"
             size="sm"
-            disabled={isCampaignActive || demoMode || previewMode}
+            disabled={
+              Boolean(currentWeekRun) ||
+              isCampaignActive ||
+              demoMode ||
+              previewMode
+            }
             onClick={() => {
-              if (!previewMode) void startCampaign();
+              if (!previewMode && !currentWeekRun) void startCampaign();
             }}
             title={
               previewMode
                 ? "Preview fixture — campaign generation is disabled here"
                 : demoMode
                   ? "Campaign generation is paused in demo mode"
-                  : isCampaignActive
-                    ? "The current campaign is actively processing"
-                    : "Start this week’s content generation run"
+                  : currentWeekRun
+                    ? "A campaign already exists for the current campaign week"
+                    : isCampaignActive
+                      ? "The current campaign is actively processing"
+                      : "Start this week’s content generation run"
             }
           >
             <Plus className="h-4 w-4" aria-hidden />
             {creatingCampaign
               ? "Starting campaign…"
-              : isCampaignActive
-                ? "Campaign processing…"
-                : "Generate campaign"}
+              : currentWeekRun
+                ? "Current week campaign exists"
+                : isCampaignActive
+                  ? "Campaign processing…"
+                  : "Generate campaign"}
           </Button>
           <Button
             type="button"
@@ -834,9 +887,14 @@ export function ContentWorkspace({
               <Button
                 type="button"
                 size="sm"
-                disabled={isCampaignActive || demoMode || previewMode}
+                disabled={
+                  Boolean(currentWeekRun) ||
+                  isCampaignActive ||
+                  demoMode ||
+                  previewMode
+                }
                 onClick={() => {
-                  if (!previewMode) void startCampaign();
+                  if (!previewMode && !currentWeekRun) void startCampaign();
                 }}
               >
                 <Plus className="h-4 w-4" aria-hidden />

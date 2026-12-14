@@ -467,3 +467,81 @@ export function buildOverstockCampaignTracker(params: {
     return b.createdAt.localeCompare(a.createdAt);
   });
 }
+
+const HISTORICAL_SELECTION_STATUSES = new Set([
+  "cancelled",
+  "expired",
+  "superseded",
+  "disqualified",
+]);
+
+function trackerSkuKey(entry: OverstockTrackerEntry): string {
+  return entry.sku.trim().toUpperCase();
+}
+
+function currentStatusRank(entry: OverstockTrackerEntry): number {
+  if (entry.postId && entry.lifecycleStatus !== "failed_or_rejected") return 0;
+  if (entry.rawSelectionStatus === "claimed") return 1;
+  if (entry.rawSelectionStatus === "queued") return 2;
+  if (entry.postId) return 3;
+  if (
+    entry.rawSelectionStatus === "consumed" ||
+    entry.lifecycleStatus === "added_to_campaign"
+  ) {
+    return 4;
+  }
+  return 5;
+}
+
+function isHistoricalTrackerEntry(entry: OverstockTrackerEntry): boolean {
+  return (
+    HISTORICAL_SELECTION_STATUSES.has(entry.rawSelectionStatus) ||
+    entry.lifecycleStatus === "expired_or_cancelled" ||
+    entry.isRedundantDuplicate
+  );
+}
+
+/**
+ * Default tracker view: one current status per SKU.
+ * Superseded, cancelled, duplicate, and older rows stay in history.
+ */
+export function partitionOverstockTrackerEntries(
+  entries: OverstockTrackerEntry[]
+): {
+  current: OverstockTrackerEntry[];
+  history: OverstockTrackerEntry[];
+} {
+  const history: OverstockTrackerEntry[] = [];
+  const candidates: OverstockTrackerEntry[] = [];
+
+  for (const entry of entries) {
+    if (isHistoricalTrackerEntry(entry)) history.push(entry);
+    else candidates.push(entry);
+  }
+
+  const chosenBySku = new Map<string, OverstockTrackerEntry>();
+  for (const entry of candidates) {
+    const key = trackerSkuKey(entry);
+    const existing = chosenBySku.get(key);
+    if (!existing) {
+      chosenBySku.set(key, entry);
+      continue;
+    }
+    const rankDelta = currentStatusRank(entry) - currentStatusRank(existing);
+    const newer =
+      rankDelta < 0 ||
+      (rankDelta === 0 && entry.createdAt.localeCompare(existing.createdAt) > 0);
+    if (newer) {
+      history.push(existing);
+      chosenBySku.set(key, entry);
+    } else {
+      history.push(entry);
+    }
+  }
+
+  const current = Array.from(chosenBySku.values()).sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt)
+  );
+  history.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return { current, history };
+}

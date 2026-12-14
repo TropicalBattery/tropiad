@@ -41,7 +41,9 @@ type Props = {
   queuedSelections: QueueSelectionRecord[];
   reconciliation: QueueReconciliationItem[];
   trackerEntries?: OverstockTrackerEntry[];
+  trackerHistoryEntries?: OverstockTrackerEntry[];
   currentCampaign?: CurrentActiveCampaignInfo | null;
+  calendarWeekStart?: string;
   maxWeeklyOverstockConcepts: number;
   onReconciled: () => void;
   onRequestAddToCurrentCampaign?: (target: {
@@ -127,13 +129,16 @@ export function OverstockQueueReconciliationPanel({
   queuedSelections,
   reconciliation,
   trackerEntries = [],
+  trackerHistoryEntries = [],
   currentCampaign = null,
+  calendarWeekStart,
   maxWeeklyOverstockConcepts,
   onReconciled,
   onRequestAddToCurrentCampaign,
 }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [bucket, setBucket] = useState<FilterBucket>("all");
+  const [showHistory, setShowHistory] = useState(false);
 
   const counts = useMemo(() => {
     let queuedCount = 0;
@@ -224,12 +229,15 @@ export function OverstockQueueReconciliationPanel({
               {queuedSelections.length} queued · {counts.active} active)
             </h3>
             <p className="mt-0.5 text-xs text-[#6b7280] dark:text-slate-400">
-              Full lifecycle traceability from queue through photograph
-              readiness, campaign addition, review, production, and publication.
-              Up to <strong>{maxWeeklyOverstockConcepts}</strong> overstock
-              concepts per weekly campaign
+              One current status per SKU. Historical queue, campaign, and
+              reconciliation records stay available separately. Up to{" "}
+              <strong>{maxWeeklyOverstockConcepts}</strong> overstock concepts
+              per weekly campaign
+              {calendarWeekStart
+                ? ` · Calendar week ${calendarWeekStart}`
+                : ""}
               {currentCampaign
-                ? ` · Current week (${currentCampaign.weekStart}): ${currentCampaign.existingOverstockCount}/${currentCampaign.maxWeeklyOverstockConcepts} used`
+                ? ` · Latest active campaign week ${currentCampaign.weekStart}: ${currentCampaign.existingOverstockCount}/${currentCampaign.maxWeeklyOverstockConcepts} used`
                 : ""}
               .
             </p>
@@ -491,6 +499,125 @@ export function OverstockQueueReconciliationPanel({
           })
         )}
       </div>
+
+      {trackerHistoryEntries.length > 0 ? (
+        <div className="mt-4">
+          <button
+            type="button"
+            onClick={() => setShowHistory((open) => !open)}
+            className="text-xs font-semibold text-[#CC2B2B] underline"
+          >
+            {showHistory
+              ? "Hide historical records"
+              : `Show historical records (${trackerHistoryEntries.length})`}
+          </button>
+          {showHistory ? (
+            <div className="mt-3 divide-y divide-[#E5E7EB] rounded-lg border border-[#E5E7EB] dark:divide-[#2a2a2a] dark:border-[#2a2a2a]">
+              {trackerHistoryEntries.map((entry) => {
+                const isQueued = entry.rawSelectionStatus === "queued";
+                const isBusy =
+                  entry.selectionId !== null && busyId === entry.selectionId;
+                return (
+                  <div
+                    key={`history-${entry.id}`}
+                    className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3 text-xs"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-[#111111] dark:text-white">
+                          {entry.productName}
+                        </span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700 dark:bg-[#222] dark:text-slate-200">
+                          {entry.sku}
+                        </span>
+                        <span
+                          className={cn(
+                            "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                            lifecycleBadgeClass(entry.lifecycleStatus)
+                          )}
+                        >
+                          {entry.lifecycleLabel}
+                        </span>
+                        {entry.campaignWeek ? (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 dark:bg-[#222] dark:text-slate-300">
+                            Week {entry.campaignWeek}
+                          </span>
+                        ) : null}
+                        {entry.isRedundantDuplicate ? (
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-900 dark:bg-amber-950 dark:text-amber-300">
+                            Redundant duplicate
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="text-[11px] text-[#6b7280] dark:text-slate-400">
+                        Historical record · {entry.contentStatusLabel}
+                        {entry.reconciliationNote
+                          ? ` · ${entry.reconciliationNote}`
+                          : ""}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {entry.workspaceHref ? (
+                        <Button
+                          asChild
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                        >
+                          <Link href={entry.workspaceHref}>
+                            Open in Workspace
+                            <ArrowUpRight className="ml-1 h-3 w-3" />
+                          </Link>
+                        </Button>
+                      ) : null}
+                      {isQueued &&
+                      entry.selectionId &&
+                      entry.isRedundantDuplicate ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void runReconcileAction(
+                              entry.selectionId!,
+                              "supersede_duplicate",
+                              {
+                                supersededById:
+                                  entry.duplicateOfId ?? undefined,
+                              }
+                            )
+                          }
+                          className="h-7 border-amber-300 text-xs text-amber-900 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300"
+                        >
+                          Supersede duplicate
+                        </Button>
+                      ) : null}
+                      {isQueued && entry.selectionId ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void runReconcileAction(
+                              entry.selectionId!,
+                              "cancel"
+                            )
+                          }
+                          className="h-7 text-xs text-[#6b7280] hover:text-red-600 dark:text-slate-400"
+                        >
+                          Cancel
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </Card>
   );
 }

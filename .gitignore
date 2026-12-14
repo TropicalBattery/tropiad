@@ -11,10 +11,16 @@
 
 # next.js
 /.next/
+.next-*/
 /out/
 
 # production
 /build
+
+# local isolated builds and temporary working directories
+.tmp-*/
+.next-*/cache/
+.next-*/trace
 
 # misc
 .DS_Store
@@ -25,10 +31,14 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# local env files
+# local env files and credentials
 .env*.local
 .env
 .env.production.local
+credentials.json
+*-credentials.json
+service-account*.json
+*.credentials
 
 # vercel
 .vercel
@@ -37,12 +47,16 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# Local UAT / validation artifacts (do not deploy)
+# Local UAT / validation artifacts and temporary reports (do not deploy)
 /reports/
+/tmp/
+/temp/
 /scripts/phase1-*.ts
 /scripts/phase1-*.mjs
 /scripts/phase2-*.ts
 /scripts/phase3-*.ts
+/scripts/phase4a-*.ts
+/scripts/phase4b-*.ts
 /public/phase3-preview/
 *.log
 *.mp4

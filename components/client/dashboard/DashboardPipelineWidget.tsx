@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { format } from "date-fns";
+import { formatCampaignWeek } from "@/lib/utils/campaign-week";
 import {
   Check,
   CheckSquare,
@@ -12,10 +12,24 @@ import {
   Send,
   Settings,
 } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { useRunNowPipeline } from "@/lib/hooks/use-run-now-pipeline";
 import type { ContentRun, Post, RunStep } from "@/lib/supabase/types";
+import {
+  campaignWorkspaceHref,
+  type CampaignStartEligibility,
+} from "@/lib/utils/campaign-start";
 import {
   getPipelineStageIndex,
   getRunStatusBadgeClass,
@@ -32,6 +46,7 @@ type DashboardPipelineWidgetProps = {
   contentRun: ContentRun | null;
   runSteps: RunStep[];
   posts: Post[];
+  campaignStart: CampaignStartEligibility;
 };
 
 export function DashboardPipelineWidget({
@@ -39,22 +54,25 @@ export function DashboardPipelineWidget({
   contentRun,
   runSteps,
   posts,
+  campaignStart,
 }: DashboardPipelineWidgetProps) {
   const router = useRouter();
   const { running, runNow } = useRunNowPipeline(slug);
   const intervalRef = useRef<number | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const activeIndex = getPipelineStageIndex(contentRun, runSteps, posts);
   const isComplete = contentRun?.status === "complete";
-  const inProgress =
-    !!contentRun &&
-    contentRun.status !== "complete" &&
-    contentRun.status !== "failed";
-  const disabled = running || inProgress;
+  const generationInProgress = campaignStart.action === "progress";
+  const disabled = running;
   const runButtonLabel = running
     ? "Starting..."
-    : inProgress
-      ? "Run in progress"
-      : "Run Now";
+    : campaignStart.action === "start"
+      ? "Run Now"
+      : campaignStart.action === "progress"
+        ? "View progress"
+        : campaignStart.action === "recover"
+          ? "Recover campaign"
+          : "View campaign";
 
   // content_runs statuses used by pipeline: pending | gate1_pending |
   // gate2_pending | publishing | complete | failed (plus rare "running").
@@ -103,11 +121,22 @@ export function DashboardPipelineWidget({
           <span className="text-xs font-semibold uppercase tracking-widest text-[#6b7280] dark:text-slate-400">
             This week&apos;s pipeline
           </span>
+          <p className="mt-0.5 text-xs text-[#9ca3af] dark:text-slate-500">
+            Calendar week {campaignStart.calendarWeekStart}
+            {campaignStart.targetWeek !== campaignStart.calendarWeekStart
+              ? ` · Controlled UAT week ${campaignStart.targetWeek}`
+              : ""}
+          </p>
           {contentRun ? (
             <p className="mt-0.5 text-xs text-[#9ca3af] dark:text-slate-500">
-              Week of {format(new Date(contentRun.week_start), "MMM d, yyyy")}
+              Week of {formatCampaignWeek(contentRun.week_start)}
             </p>
-          ) : null}
+          ) : (
+            <p className="mt-0.5 text-xs text-[#9ca3af] dark:text-slate-500">
+              No campaign exists for the current start week{" "}
+              {campaignStart.targetWeek}.
+            </p>
+          )}
           {isActive ? (
             <p className="mt-1.5 flex items-center gap-1.5 text-xs font-medium text-[#B45309]">
               <span
@@ -118,18 +147,27 @@ export function DashboardPipelineWidget({
             </p>
           ) : null}
         </div>
-        <button
-          type="button"
-          onClick={() => void runNow()}
-          disabled={disabled}
-          className={cn(
-            "inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#CC2B2B] px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-[#B02424]",
-            disabled && "cursor-not-allowed opacity-50 hover:bg-[#CC2B2B]"
-          )}
-        >
-          <Play className="h-3.5 w-3.5" aria-hidden />
-          {runButtonLabel}
-        </button>
+        {campaignStart.action === "start" || campaignStart.action === "recover" ? (
+          <button
+            type="button"
+            onClick={() => setConfirmOpen(true)}
+            disabled={disabled}
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#CC2B2B] px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-[#B02424]",
+              disabled && "cursor-not-allowed opacity-50 hover:bg-[#CC2B2B]"
+            )}
+          >
+            <Play className="h-3.5 w-3.5" aria-hidden />
+            {runButtonLabel}
+          </button>
+        ) : (
+          <Link
+            href={campaignWorkspaceHref(slug, campaignStart.targetWeek)}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#CC2B2B] px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-[#B02424]"
+          >
+            {generationInProgress ? "View progress" : runButtonLabel}
+          </Link>
+        )}
       </div>
 
       <div className="space-y-4">
@@ -196,9 +234,50 @@ export function DashboardPipelineWidget({
           </span>
         ) : (
           <p className="text-sm text-[#6b7280] dark:text-slate-400">
-            Idle - next run scheduled Sunday
+            No campaign exists for the current calendar week{" "}
+            {campaignStart.calendarWeekStart}.
           </p>
         )}
+
+        {campaignStart.previousAwaitingRun ? (
+          <p className="mt-3 text-xs text-[#6b7280] dark:text-slate-400">
+            Week {campaignStart.previousAwaitingRun.week_start} is still awaiting
+            approval.{" "}
+            <Link
+              href={campaignWorkspaceHref(
+                slug,
+                campaignStart.previousAwaitingRun.week_start
+              )}
+              className="font-semibold text-[#CC2B2B] underline"
+            >
+              Open that campaign
+            </Link>
+            .
+          </p>
+        ) : null}
+
+        <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Confirm paid campaign generation</AlertDialogTitle>
+              <AlertDialogDescription>
+                Start paid campaign generation for week {campaignStart.targetWeek}?
+                This begins trend research and concept generation. An older
+                campaign awaiting approval stays unchanged.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={() => {
+                  void runNow({ confirmed: true });
+                }}
+              >
+                Start generation
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         <div className="mt-3 border-t border-[#E5E7EB] dark:border-[#2a2a2a] pt-3">
           <Link
@@ -219,6 +298,11 @@ type QuickActionsWidgetProps = {
 };
 
 const QUICK_ACTIONS = [
+  {
+    label: "Create Content",
+    href: (slug: string) => `/dashboard/${slug}/creative`,
+    icon: CheckSquare,
+  },
   {
     label: "Review Pending Posts",
     href: (slug: string) => `/dashboard/${slug}/approve`,

@@ -44,6 +44,10 @@ export function buildContentMixPercentages(
   };
 }
 
+function isArchivedPost(post: Post): boolean {
+  return Boolean(post.archived_at);
+}
+
 export function isReadyToPublish(post: Post): boolean {
   return (
     post.gate2_status === "approved" && post.pipeline_stage !== "published"
@@ -52,6 +56,7 @@ export function isReadyToPublish(post: Post): boolean {
 
 export function isGate2PendingApproval(post: Post): boolean {
   return (
+    !isArchivedPost(post) &&
     post.gate1_status === "approved" &&
     post.gate2_status === "pending" &&
     post.pipeline_stage === "ready"
@@ -59,7 +64,10 @@ export function isGate2PendingApproval(post: Post): boolean {
 }
 
 export function isAwaitingReview(post: Post): boolean {
-  return post.gate1_status === "pending" || post.gate2_status === "pending";
+  return (
+    !isArchivedPost(post) &&
+    (post.gate1_status === "pending" || post.gate2_status === "pending")
+  );
 }
 
 export function isScheduledThisWeek(
@@ -115,13 +123,12 @@ export function getPipelineStageIndex(
 
   if (run.status === "gate1_pending") {
     const runPosts = posts.filter((post) => post.run_id === run.id);
-    const inProduction = runPosts.some(
-      (post) =>
-        post.gate1_status === "approved" &&
-        ["copywriting", "visual", "ready"].includes(post.pipeline_stage)
-    );
-
-    return inProduction ? 3 : 2;
+    const gate1Complete =
+      runPosts.length > 0 &&
+      runPosts.every(
+        (post) => post.gate1_status === "approved" || post.gate1_status === "rejected"
+      );
+    return gate1Complete ? 3 : 2;
   }
 
   if (run.status === "pending" || run.status === "running") {
