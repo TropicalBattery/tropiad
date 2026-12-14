@@ -100,7 +100,8 @@ function createHarness(initial?: {
       overstockEligible: true,
       sellingPrice: 12000,
       landedCostLocal: 6000,
-      lastSyncAt: "2026-12-11T10:00:00Z",
+      // Keep the fixture inside the production 48-hour freshness window.
+      lastSyncAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
     }),
     atomicClaimExistingSelection: async ({ selectionId, runId, claimedAt }) => {
       const row = selections.find((s) => s.id === selectionId);

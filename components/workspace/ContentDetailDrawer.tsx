@@ -294,7 +294,8 @@ export function ContentDetailDrawer({
     (action) =>
       action !== "archive" &&
       action !== "request_changes" &&
-      action !== "reject_idea"
+      action !== "reject_idea" &&
+      action !== "edit_creative"
   );
   const canRequestChanges = actions.includes("request_changes");
   const canRejectIdea = actions.includes("reject_idea");
@@ -894,6 +895,16 @@ export function ContentDetailDrawer({
                     onClick={() => setRejectOpen(true)}
                   >
                     {WORKSPACE_ACTION_LABELS.reject_idea}
+                  </Button>
+                ) : null}
+                {actions.includes("edit_creative") ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void run("edit_creative")}
+                  >
+                    {WORKSPACE_ACTION_LABELS.edit_creative}
                   </Button>
                 ) : null}
                 {canRequestChanges && !showFeedback ? (

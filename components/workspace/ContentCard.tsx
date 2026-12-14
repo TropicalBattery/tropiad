@@ -379,6 +379,19 @@ function CardKebabMenu({
           >
             Open details
           </button>
+          {getAvailableActions(post, { canAuthorize: false }).includes("edit_creative") ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onAction(post, "edit_creative");
+              }}
+              className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              Edit in Creative Center
+            </button>
+          ) : null}
           {canRequestChanges ? (
             <button
               type="button"
@@ -714,6 +727,18 @@ export function ContentCard({
               {shortApproveLabel}
             </Button>
           ) : null}
+          {actions.includes("edit_creative") ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              className="text-muted-foreground hover:text-foreground"
+              onClick={() => onAction(post, "edit_creative")}
+            >
+              Edit in Creative Center
+            </Button>
+          ) : null}
           {canRequestChanges ? (
             <Button
               type="button"
@@ -860,6 +885,18 @@ export function ContentCard({
               {contextualFallbackLabel(post, canAuthorize, capabilities)}
             </Button>
           )}
+          {actions.includes("edit_creative") ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              className="shrink-0 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+              onClick={() => onAction(post, "edit_creative")}
+            >
+              Edit
+            </Button>
+          ) : null}
           {canRequestChanges ? (
             <Button
               type="button"

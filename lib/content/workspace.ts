@@ -84,7 +84,8 @@ export type WorkspaceActionKey =
   | "authorize_publication"
   | "retry"
   | "resume_production"
-  | "archive";
+  | "archive"
+  | "edit_creative";
 
 const TYPE_FILTERS: WorkspaceTypeFilter[] = ["all", "image", "video", "carousel"];
 
@@ -432,6 +433,14 @@ export function getAvailableActions(
     actions.push("resume_production");
   }
 
+  if (
+    post.content_type.trim().toLowerCase() === "image" &&
+    Boolean(post.image_url) &&
+    status !== "archived"
+  ) {
+    actions.push("edit_creative");
+  }
+
   if (status !== "archived" && status !== "published") {
     actions.push("archive");
   }
@@ -448,6 +457,7 @@ export const WORKSPACE_ACTION_LABELS: Record<WorkspaceActionKey, string> = {
   retry: "Retry production",
   resume_production: "Resume production",
   archive: "Archive",
+  edit_creative: "Edit in Creative Center",
 };
 
 /** Prefer compact rows when there is no creative artwork to showcase. */
@@ -470,7 +480,8 @@ export function getNextActionLabel(
     (action) =>
       action !== "archive" &&
       action !== "request_changes" &&
-      action !== "reject_idea"
+      action !== "reject_idea" &&
+      action !== "edit_creative"
   );
   if (primary) {
     return WORKSPACE_ACTION_LABELS[primary];

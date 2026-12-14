@@ -305,6 +305,18 @@ describe("getAvailableActions", () => {
   it("does not offer archive for archived posts", () => {
     expect(getAvailableActions(archived, { canAuthorize: true })).toEqual([]);
   });
+
+  it("offers Edit in Creative Center for produced static advertisements", () => {
+    const produced = makePost({
+      content_type: "Image",
+      image_url: "https://example.test/ad.jpg",
+      gate2_status: "pending",
+      pipeline_stage: "ready",
+    });
+    expect(getAvailableActions(produced, { canAuthorize: false })).toContain(
+      "edit_creative"
+    );
+  });
 });
 
 describe("getPostHeadline", () => {
