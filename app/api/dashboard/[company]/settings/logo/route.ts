@@ -1,4 +1,6 @@
 import { apiError, apiSuccess } from "@/lib/api/response";
+import { writeAuditLog } from "@/lib/audit/log";
+import { getSessionUser } from "@/lib/auth/session";
 import { assertClientCompanyAccess } from "@/lib/data/client-settings-access";
 import { createAdminClient } from "@/lib/supabase/server";
 
@@ -63,12 +65,28 @@ export async function POST(request: Request, context: RouteContext) {
         updated_at: new Date().toISOString(),
       })
       .eq("company_id", company.id)
-      .select("logo_url")
+      .select("id, logo_url")
       .single();
 
     if (error) {
       return apiError(error.message, 500);
     }
+
+    const sessionUser = await getSessionUser();
+    await writeAuditLog({
+      actorEmail: sessionUser?.email ?? null,
+      actorRole: sessionUser?.role ?? null,
+      action: "brandkit.asset_uploaded",
+      entityType: "brand_config",
+      entityId: data.id,
+      metadata: {
+        asset_type: "logo",
+        filename: file.name,
+        path,
+        content_type: file.type,
+        size_bytes: file.size,
+      },
+    });
 
     return apiSuccess({ logo_url: data.logo_url ?? publicUrl });
   } catch (error) {

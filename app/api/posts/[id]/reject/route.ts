@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { requirePostMutationAccess } from "@/lib/api/require-post-access";
+import { writeAuditLog } from "@/lib/audit/log";
 
 type RouteContext = {
   params: {
@@ -102,6 +103,19 @@ export async function POST(request: Request, { params }: RouteContext) {
     if (feedbackError) {
       return apiError(feedbackError.message, 500);
     }
+
+    await writeAuditLog({
+      actorEmail: access.sessionUser.email,
+      actorRole: access.sessionUser.role,
+      action: gate === "gate1" ? "post.gate1_rejected" : "post.gate2_rejected",
+      entityType: "post",
+      entityId: updatedPost.id,
+      metadata: {
+        gate: gate === "gate1" ? 1 : 2,
+        platform: updatedPost.platform,
+        reasons,
+      },
+    });
 
     return apiSuccess({
       success: true,

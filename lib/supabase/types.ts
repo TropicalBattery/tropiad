@@ -1025,6 +1025,40 @@ export type Database = {
         };
         Relationships: [];
       };
+      // Migration: 20261220120000_add_audit_log.sql (append-only; service role writes)
+      audit_log: {
+        Row: {
+          id: string;
+          actor_email: string | null;
+          actor_role: string | null;
+          action: string;
+          entity_type: string | null;
+          entity_id: string | null;
+          metadata: Json | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          actor_email?: string | null;
+          actor_role?: string | null;
+          action: string;
+          entity_type?: string | null;
+          entity_id?: string | null;
+          metadata?: Json | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          actor_email?: string | null;
+          actor_role?: string | null;
+          action?: string;
+          entity_type?: string | null;
+          entity_id?: string | null;
+          metadata?: Json | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
       overstock_selections: {
         Row: {
           id: string;
@@ -1602,6 +1636,7 @@ export type RunStep = Database["ads"]["Tables"]["run_steps"]["Row"];
 export type CostEvent = Database["ads"]["Tables"]["cost_events"]["Row"];
 export type RejectionFeedback =
   Database["ads"]["Tables"]["rejection_feedback"]["Row"];
+export type AuditLogRow = Database["ads"]["Tables"]["audit_log"]["Row"];
 export type Promotion = Database["ads"]["Tables"]["promotions"]["Row"];
 export type ProductPhoto = Database["ads"]["Tables"]["product_photos"]["Row"];
 export type ProductPhotoSyncRun =

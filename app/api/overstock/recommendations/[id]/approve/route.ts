@@ -1,6 +1,7 @@
 import { getSessionUser } from "@/lib/auth/session";
 import { canAccessOperatorTools } from "@/lib/auth/roles";
 import { apiError, apiSuccess } from "@/lib/api/response";
+import { writeAuditLog } from "@/lib/audit/log";
 import { getSingleCompanyId } from "@/lib/config/single-company";
 import {
   approveOverstockRecommendation,
@@ -65,6 +66,22 @@ export async function POST(request: Request, { params }: RouteContext) {
       postCount,
       { priority, cooldownOverrideReason, promotionId }
     );
+
+    await writeAuditLog({
+      actorEmail: sessionUser.email,
+      actorRole: sessionUser.role,
+      action: "overstock.recommendation_approved",
+      entityType: "overstock_recommendation",
+      entityId: result.recommendation.id,
+      metadata: {
+        queued_selection_id: result.queuedSelectionId,
+        skus: result.recommendation.skus,
+        post_count: postCount ?? null,
+        priority: priority ?? null,
+        promotion_id: promotionId ?? null,
+        cooldown_override: Boolean(cooldownOverrideReason),
+      },
+    });
 
     return apiSuccess(result, 201);
   } catch (error) {

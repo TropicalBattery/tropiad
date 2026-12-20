@@ -3,6 +3,7 @@ import { apiError, apiSuccess } from "@/lib/api/response";
 import { isDemoMode, demoAutomationPausedMessage } from "@/lib/api/demo-mode";
 import { requirePostMutationAccess } from "@/lib/api/require-post-access";
 import { kickAdvanceRun } from "@/lib/agents/run-advancement";
+import { writeAuditLog } from "@/lib/audit/log";
 
 /** Hobby ceiling is 60s (legacy Hobby default is ~10s without this). */
 export const maxDuration = 300;
@@ -65,6 +66,15 @@ export async function POST(request: Request, { params }: RouteContext) {
         return apiError(error?.message ?? "Post not found.", 404);
       }
 
+      await writeAuditLog({
+        actorEmail: access.sessionUser.email,
+        actorRole: access.sessionUser.role,
+        action: "post.edited",
+        entityType: "post",
+        entityId: data.id,
+        metadata: { gate: 1, platform: data.platform, gate1_approved: true },
+      });
+
       if (data.run_id && !isDemoMode()) {
         kickAdvanceRun(data.run_id);
       }
@@ -95,6 +105,15 @@ export async function POST(request: Request, { params }: RouteContext) {
     if (error || !data) {
       return apiError(error?.message ?? "Post not found.", 404);
     }
+
+    await writeAuditLog({
+      actorEmail: access.sessionUser.email,
+      actorRole: access.sessionUser.role,
+      action: "post.gate2_changes_requested",
+      entityType: "post",
+      entityId: data.id,
+      metadata: { gate: 2, platform: data.platform },
+    });
 
     if (!isDemoMode()) {
       triggerGate2Revision(data);

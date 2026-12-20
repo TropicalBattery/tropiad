@@ -4,6 +4,7 @@ import { requirePostMutationAccess } from "@/lib/api/require-post-access";
 import { isPublishAuthorized } from "@/lib/agents/publish-authorization";
 import { publishPost } from "@/lib/agents/scheduler";
 import { calculateScheduledAt } from "@/lib/agents/calculate-scheduled-at";
+import { writeAuditLog } from "@/lib/audit/log";
 
 /** Hobby ceiling is 60s (legacy Hobby default is ~10s without this). */
 export const maxDuration = 60;
@@ -136,6 +137,20 @@ export async function POST(request: Request, { params }: RouteContext) {
       params.id,
       immediate ? { immediate: true } : undefined
     );
+
+    await writeAuditLog({
+      actorEmail: access.sessionUser.email,
+      actorRole: access.sessionUser.role,
+      action: "post.published",
+      entityType: "post",
+      entityId: post.id,
+      metadata: {
+        platform: post.platform,
+        immediate,
+        scheduled_at: scheduledAt,
+        zernio_post_id: result.zernio_post_id ?? null,
+      },
+    });
 
     return apiSuccess({
       ok: true,

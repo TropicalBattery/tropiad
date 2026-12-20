@@ -1,6 +1,7 @@
 import { getSessionUser } from "@/lib/auth/session";
 import { canAccessOperatorTools } from "@/lib/auth/roles";
 import { apiError, apiSuccess } from "@/lib/api/response";
+import { writeAuditLog } from "@/lib/audit/log";
 import { createAdminClient } from "@/lib/supabase/server";
 
 const ACCEPTED_LOGO_TYPES = new Set([
@@ -74,12 +75,27 @@ export async function POST(request: Request, context: RouteContext) {
       updated_at: new Date().toISOString(),
     })
     .eq("company_id", companyId)
-    .select("logo_url")
+    .select("id, logo_url")
     .single();
 
   if (error) {
     return apiError(error.message, 500);
   }
+
+  await writeAuditLog({
+    actorEmail: sessionUser.email,
+    actorRole: sessionUser.role,
+    action: "brandkit.asset_uploaded",
+    entityType: "brand_config",
+    entityId: data.id,
+    metadata: {
+      asset_type: "logo",
+      filename: file.name,
+      path,
+      content_type: file.type,
+      size_bytes: file.size,
+    },
+  });
 
   return apiSuccess({ logo_url: data.logo_url ?? publicUrl });
 }

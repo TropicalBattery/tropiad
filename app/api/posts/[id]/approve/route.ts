@@ -1,6 +1,7 @@
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { requirePostMutationAccess } from "@/lib/api/require-post-access";
 import { kickAdvanceRun } from "@/lib/agents/run-advancement";
+import { writeAuditLog } from "@/lib/audit/log";
 import {
   isDemoMode,
   demoAutomationPausedMessage,
@@ -132,6 +133,15 @@ export async function POST(request: Request, { params }: RouteContext) {
         return apiError(updateError?.message ?? "Failed to approve concept.", 500);
       }
 
+      await writeAuditLog({
+        actorEmail: access.sessionUser.email,
+        actorRole: access.sessionUser.role,
+        action: "post.gate1_approved",
+        entityType: "post",
+        entityId: updatedPost.id,
+        metadata: { gate: 1, platform: updatedPost.platform },
+      });
+
       if (updatedPost.run_id && !isDemoMode() && !isPreviewDeployment()) {
         // kickAdvanceRun persists via post eligibility + deferred retries when
         // the run lock is held (prevents stalled approved concepts).
@@ -193,6 +203,15 @@ export async function POST(request: Request, { params }: RouteContext) {
     if (updateError || !updatedPost) {
       return apiError(updateError?.message ?? "Failed to approve post.", 500);
     }
+
+    await writeAuditLog({
+      actorEmail: access.sessionUser.email,
+      actorRole: access.sessionUser.role,
+      action: "post.gate2_approved",
+      entityType: "post",
+      entityId: updatedPost.id,
+      metadata: { gate: 2, platform: updatedPost.platform },
+    });
 
     return apiSuccess({
       post: updatedPost,

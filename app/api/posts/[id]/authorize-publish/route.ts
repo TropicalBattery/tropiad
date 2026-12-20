@@ -13,6 +13,7 @@ import {
 } from "@/lib/api/demo-mode";
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { requirePostMutationAccess } from "@/lib/api/require-post-access";
+import { writeAuditLog } from "@/lib/audit/log";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -185,6 +186,19 @@ export async function POST(request: Request, { params }: RouteContext) {
         return apiError("Authorization incomplete.", 500);
       }
       const result = await publishPost(params.id, { immediate: true });
+      await writeAuditLog({
+        actorEmail: sessionUser.email,
+        actorRole: sessionUser.role,
+        action: "post.published",
+        entityType: "post",
+        entityId: post.id,
+        metadata: {
+          platform: post.platform,
+          immediate: true,
+          source: "authorize_publish",
+          zernio_post_id: result.zernio_post_id ?? null,
+        },
+      });
       return apiSuccess({
         post: updated,
         authorized: true,
