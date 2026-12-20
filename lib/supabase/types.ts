@@ -95,6 +95,11 @@ export type Database = {
           brand_typography?: string | null;
           brand_color_palette?: Json;
           visual_guidelines?: Json;
+          // Migration: 20261220120100_brand_configs_upload_columns.sql
+          brand_voice_doc_path?: string | null;
+          brand_voice_doc_filename?: string | null;
+          /** Array of { path, filename } in the brand-assets bucket. */
+          visual_reference_images?: Json | null;
           created_at: string;
           updated_at: string;
         };
@@ -133,6 +138,9 @@ export type Database = {
           brand_typography?: string | null;
           brand_color_palette?: Json;
           visual_guidelines?: Json;
+          brand_voice_doc_path?: string | null;
+          brand_voice_doc_filename?: string | null;
+          visual_reference_images?: Json | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -171,6 +179,9 @@ export type Database = {
           brand_typography?: string | null;
           brand_color_palette?: Json;
           visual_guidelines?: Json;
+          brand_voice_doc_path?: string | null;
+          brand_voice_doc_filename?: string | null;
+          visual_reference_images?: Json | null;
           created_at?: string;
           updated_at?: string;
         };

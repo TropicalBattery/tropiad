@@ -18,6 +18,10 @@ import {
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import {
+  BrandVoiceDocUpload,
+  ReferenceImagesUpload,
+} from "@/components/client/BrandkitUploads";
 import { TagInput, type TagInputHandle } from "@/components/onboarding/TagInput";
 import { HolidayCalendar } from "@/components/dashboard/HolidayCalendar";
 import { ProductPhotoLibrary } from "@/components/dashboard/ProductPhotoLibrary";
@@ -43,6 +47,7 @@ import {
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
+import { parseReferenceImages } from "@/lib/brandkit/assets";
 import type { BrandConfig, Company, Json } from "@/lib/supabase/types";
 import { cn } from "@/lib/utils";
 import { normalizeStringArray } from "@/lib/validations/brand-config-normalize";
@@ -400,6 +405,10 @@ export function ClientSettingsView({
   const visualReferences = useMemo(
     () => parseVisualReferences(brand.visual_references),
     [brand.visual_references]
+  );
+  const referenceImages = useMemo(
+    () => parseReferenceImages(brand.visual_reference_images),
+    [brand.visual_reference_images]
   );
 
   function startEditing(sectionId: SectionId) {
@@ -997,6 +1006,7 @@ export function ClientSettingsView({
             onSave={handleSave}
             editable
           >
+            <>
             {editingSection === "brand-voice" ? (
               <div className="flex flex-col gap-4">
                 <Field label="Tone">
@@ -1080,6 +1090,15 @@ export function ClientSettingsView({
                 </GridField>
               </div>
             )}
+            <div className="mt-6 border-t border-[#E5E7EB] pt-6 dark:border-[#2a2a2a]">
+              <BrandVoiceDocUpload
+                companySlug={company.slug}
+                path={brand.brand_voice_doc_path ?? null}
+                filename={brand.brand_voice_doc_filename ?? null}
+                onChange={(state) => setBrand((current) => ({ ...current, ...state }))}
+              />
+            </div>
+            </>
           </SettingsSectionCard>
             ) : null}
 
@@ -1094,6 +1113,7 @@ export function ClientSettingsView({
             onSave={handleSave}
             editable
           >
+            <>
             {editingSection === "visual-identity" ? (
               <div className="flex flex-col gap-4">
                 <Field label="Logo">
@@ -1298,6 +1318,16 @@ export function ClientSettingsView({
                 </GridField>
               </div>
             )}
+            <div className="mt-6 border-t border-[#E5E7EB] pt-6 dark:border-[#2a2a2a]">
+              <ReferenceImagesUpload
+                companySlug={company.slug}
+                images={referenceImages}
+                onChange={(images) =>
+                  setBrand((current) => ({ ...current, visual_reference_images: images }))
+                }
+              />
+            </div>
+            </>
           </SettingsSectionCard>
             ) : null}
 

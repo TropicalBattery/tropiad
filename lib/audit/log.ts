@@ -11,6 +11,7 @@ export type AuditAction =
   | "post.gate2_changes_requested"
   | "content.deleted"
   | "brandkit.asset_uploaded"
+  | "brandkit.asset_removed"
   | "overstock.recommendation_approved";
 
 export type AuditEntityType =
@@ -18,7 +19,8 @@ export type AuditEntityType =
   | "brand_config"
   | "overstock_recommendation";
 
-export type BrandkitAssetType = "logo" | "brand_voice_doc" | "visual_reference_image";
+/** Value of metadata.asset_type on brandkit.asset_uploaded / brandkit.asset_removed. */
+export type BrandkitAssetType = "logo" | "voice_doc" | "reference_image";
 
 export type WriteAuditLogInput = {
   actorEmail: string | null;
