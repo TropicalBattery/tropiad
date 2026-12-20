@@ -47,7 +47,11 @@ import {
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
-import { parseReferenceImages } from "@/lib/brandkit/assets";
+import {
+  parseBrandVoiceDocSummaryStatus,
+  parseReferenceImages,
+  type BrandVoiceDocState,
+} from "@/lib/brandkit/assets";
 import type { BrandConfig, Company, Json } from "@/lib/supabase/types";
 import { cn } from "@/lib/utils";
 import { normalizeStringArray } from "@/lib/validations/brand-config-normalize";
@@ -409,6 +413,24 @@ export function ClientSettingsView({
   const referenceImages = useMemo(
     () => parseReferenceImages(brand.visual_reference_images),
     [brand.visual_reference_images]
+  );
+  const brandVoiceDocState = useMemo<BrandVoiceDocState>(
+    () => ({
+      brand_voice_doc_path: brand.brand_voice_doc_path ?? null,
+      brand_voice_doc_filename: brand.brand_voice_doc_filename ?? null,
+      brand_voice_doc_summary: brand.brand_voice_doc_summary ?? null,
+      brand_voice_doc_summary_status: parseBrandVoiceDocSummaryStatus(
+        brand.brand_voice_doc_summary_status
+      ),
+      brand_voice_doc_summarized_at: brand.brand_voice_doc_summarized_at ?? null,
+    }),
+    [
+      brand.brand_voice_doc_path,
+      brand.brand_voice_doc_filename,
+      brand.brand_voice_doc_summary,
+      brand.brand_voice_doc_summary_status,
+      brand.brand_voice_doc_summarized_at,
+    ]
   );
 
   function startEditing(sectionId: SectionId) {
@@ -1093,8 +1115,7 @@ export function ClientSettingsView({
             <div className="mt-6 border-t border-[#E5E7EB] pt-6 dark:border-[#2a2a2a]">
               <BrandVoiceDocUpload
                 companySlug={company.slug}
-                path={brand.brand_voice_doc_path ?? null}
-                filename={brand.brand_voice_doc_filename ?? null}
+                state={brandVoiceDocState}
                 onChange={(state) => setBrand((current) => ({ ...current, ...state }))}
               />
             </div>

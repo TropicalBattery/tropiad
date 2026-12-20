@@ -3,13 +3,17 @@ import { writeAuditLog, type BrandkitAssetType } from "@/lib/audit/log";
 import {
   BRAND_ASSETS_BUCKET,
   buildBrandVoiceObjectPath,
+  EMPTY_BRAND_VOICE_DOC_STATE,
   validateBrandkitFile,
   VOICE_DOC_TYPES,
-  type BrandVoiceDocState,
+  type BrandVoiceDocResponse,
 } from "@/lib/brandkit/assets";
-import { requireBrandkitAccess } from "@/lib/brandkit/server";
+import { readBrandVoiceDocState, requireBrandkitAccess } from "@/lib/brandkit/server";
+import { summarizeAndAuditBrandVoiceDoc } from "@/lib/brandkit/voice-doc-summary";
 
 export const dynamic = "force-dynamic";
+/** Upload includes the one-off Claude summary of the document. */
+export const maxDuration = 60;
 
 type RouteContext = {
   params: { company: string };
@@ -51,15 +55,19 @@ export async function POST(request: Request, { params }: RouteContext) {
       return apiError(`Upload failed: ${uploadError.message}`, 500);
     }
 
+    // A replaced document's summary is cleared here; the new one starts as pending.
     const { data, error } = await admin
       .from("brand_configs")
       .update({
         brand_voice_doc_path: path,
         brand_voice_doc_filename: file.name,
+        brand_voice_doc_summary: null,
+        brand_voice_doc_summary_status: "pending",
+        brand_voice_doc_summarized_at: null,
         updated_at: new Date().toISOString(),
       })
       .eq("company_id", company.id)
-      .select("id, brand_voice_doc_path, brand_voice_doc_filename")
+      .select("id")
       .single();
 
     if (error || !data) {
@@ -82,10 +90,27 @@ export async function POST(request: Request, { params }: RouteContext) {
       },
     });
 
-    return apiSuccess<BrandVoiceDocState>({
-      brand_voice_doc_path: data.brand_voice_doc_path ?? null,
-      brand_voice_doc_filename: data.brand_voice_doc_filename ?? null,
+    const summarized = await summarizeAndAuditBrandVoiceDoc({
+      admin,
+      companyId: company.id,
+      brandConfigId: data.id,
+      sessionUser,
+      trigger: "upload",
     });
+
+    if (!summarized.ok) {
+      // The upload itself succeeded; report it even if the state re-read failed.
+      return apiSuccess<BrandVoiceDocResponse>({
+        brand_voice_doc_path: path,
+        brand_voice_doc_filename: file.name,
+        brand_voice_doc_summary: null,
+        brand_voice_doc_summary_status: "pending",
+        brand_voice_doc_summarized_at: null,
+        summary_error: summarized.error,
+      });
+    }
+
+    return apiSuccess<BrandVoiceDocResponse>(summarized.state);
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Failed to upload brand voice document.";
@@ -101,20 +126,15 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
     }
     const { admin, company, sessionUser } = access;
 
-    const { data: current, error: readError } = await admin
-      .from("brand_configs")
-      .select("id, brand_voice_doc_path, brand_voice_doc_filename")
-      .eq("company_id", company.id)
-      .single();
-
-    if (readError || !current) {
-      return apiError(readError?.message ?? "Brand configuration not found.", 404);
+    const current = await readBrandVoiceDocState(admin, company.id);
+    if (!current.ok) {
+      return apiError(current.error, 404);
     }
 
-    if (!current.brand_voice_doc_path) {
-      return apiSuccess<BrandVoiceDocState>({
-        brand_voice_doc_path: null,
-        brand_voice_doc_filename: null,
+    if (!current.state.brand_voice_doc_path) {
+      return apiSuccess<BrandVoiceDocResponse>({
+        ...EMPTY_BRAND_VOICE_DOC_STATE,
+        summary_error: null,
       });
     }
 
@@ -123,6 +143,9 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
       .update({
         brand_voice_doc_path: null,
         brand_voice_doc_filename: null,
+        brand_voice_doc_summary: null,
+        brand_voice_doc_summary_status: null,
+        brand_voice_doc_summarized_at: null,
         updated_at: new Date().toISOString(),
       })
       .eq("company_id", company.id);
@@ -136,17 +159,17 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
       actorRole: sessionUser.role,
       action: "brandkit.asset_removed",
       entityType: "brand_config",
-      entityId: current.id,
+      entityId: current.brandConfigId,
       metadata: {
         asset_type: ASSET_TYPE,
-        filename: current.brand_voice_doc_filename ?? null,
-        path: current.brand_voice_doc_path,
+        filename: current.state.brand_voice_doc_filename,
+        path: current.state.brand_voice_doc_path,
       },
     });
 
-    return apiSuccess<BrandVoiceDocState>({
-      brand_voice_doc_path: null,
-      brand_voice_doc_filename: null,
+    return apiSuccess<BrandVoiceDocResponse>({
+      ...EMPTY_BRAND_VOICE_DOC_STATE,
+      summary_error: null,
     });
   } catch (error) {
     const message =

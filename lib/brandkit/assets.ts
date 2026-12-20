@@ -12,10 +12,46 @@ export type ReferenceImage = {
   filename: string;
 };
 
+export const BRAND_VOICE_DOC_SUMMARY_STATUSES = ["pending", "ready", "failed"] as const;
+export type BrandVoiceDocSummaryStatus = (typeof BRAND_VOICE_DOC_SUMMARY_STATUSES)[number];
+
 export type BrandVoiceDocState = {
   brand_voice_doc_path: string | null;
   brand_voice_doc_filename: string | null;
+  brand_voice_doc_summary: string | null;
+  brand_voice_doc_summary_status: BrandVoiceDocSummaryStatus | null;
+  brand_voice_doc_summarized_at: string | null;
 };
+
+/** Upload/remove/analyse response: persisted state plus the latest analysis failure reason, if any. */
+export type BrandVoiceDocResponse = BrandVoiceDocState & {
+  summary_error: string | null;
+};
+
+export const EMPTY_BRAND_VOICE_DOC_STATE: BrandVoiceDocState = {
+  brand_voice_doc_path: null,
+  brand_voice_doc_filename: null,
+  brand_voice_doc_summary: null,
+  brand_voice_doc_summary_status: null,
+  brand_voice_doc_summarized_at: null,
+};
+
+export function parseBrandVoiceDocSummaryStatus(
+  value: string | null | undefined
+): BrandVoiceDocSummaryStatus | null {
+  return BRAND_VOICE_DOC_SUMMARY_STATUSES.find((status) => status === value) ?? null;
+}
+
+/** File kinds Claude can read natively as document blocks. DOCX is stored but not analysed. */
+export type BrandVoiceDocAnalysisKind = "pdf" | "txt";
+
+export const BRAND_VOICE_DOC_UNSUPPORTED_ANALYSIS_MESSAGE =
+  "Only PDF and TXT brand voice documents can be analysed. DOCX is stored but not analysed — upload a PDF or TXT version.";
+
+export function brandVoiceDocAnalysisKind(filename: string): BrandVoiceDocAnalysisKind | null {
+  const extension = fileExtension(filename);
+  return extension === "pdf" || extension === "txt" ? extension : null;
+}
 
 export type ReferenceImagesState = {
   visual_reference_images: ReferenceImage[];

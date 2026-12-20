@@ -447,7 +447,9 @@ async function fetchBrandContext(
   const admin = createAdminClient();
   const { data, error } = await admin
     .from("brand_configs")
-    .select("tone, target_audience, unique_selling_point, brand_voice_doc")
+    .select(
+      "tone, target_audience, unique_selling_point, brand_voice_doc, brand_voice_doc_summary, brand_voice_doc_summary_status, brand_voice_doc_filename"
+    )
     .eq("company_id", companyId)
     .single();
 
@@ -465,6 +467,9 @@ async function fetchBrandContext(
     target_audience: data.target_audience,
     unique_selling_point: data.unique_selling_point,
     brand_voice_doc: data.brand_voice_doc,
+    brand_voice_doc_summary: data.brand_voice_doc_summary ?? null,
+    brand_voice_doc_summary_status: data.brand_voice_doc_summary_status ?? null,
+    brand_voice_doc_filename: data.brand_voice_doc_filename ?? null,
   };
 }
 

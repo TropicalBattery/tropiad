@@ -100,6 +100,11 @@ export type Database = {
           brand_voice_doc_filename?: string | null;
           /** Array of { path, filename } in the brand-assets bucket. */
           visual_reference_images?: Json | null;
+          // Migration: 20261220120200_brand_voice_doc_summary.sql
+          brand_voice_doc_summary?: string | null;
+          /** 'pending' | 'ready' | 'failed' (DB check constraint). */
+          brand_voice_doc_summary_status?: string | null;
+          brand_voice_doc_summarized_at?: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -141,6 +146,9 @@ export type Database = {
           brand_voice_doc_path?: string | null;
           brand_voice_doc_filename?: string | null;
           visual_reference_images?: Json | null;
+          brand_voice_doc_summary?: string | null;
+          brand_voice_doc_summary_status?: string | null;
+          brand_voice_doc_summarized_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -182,6 +190,9 @@ export type Database = {
           brand_voice_doc_path?: string | null;
           brand_voice_doc_filename?: string | null;
           visual_reference_images?: Json | null;
+          brand_voice_doc_summary?: string | null;
+          brand_voice_doc_summary_status?: string | null;
+          brand_voice_doc_summarized_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };

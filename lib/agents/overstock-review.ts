@@ -1,5 +1,6 @@
 // Server-only: do not import this module into client components.
 
+import { buildBrandVoiceDocGuidance } from "@/lib/agents/brand-voice-context";
 import { CLAUDE_MODEL, getAnthropicClient } from "@/lib/agents/config";
 import {
   estimateClaudeCost,
@@ -18,6 +19,9 @@ export type OverstockAiReviewBrandContext = {
   target_audience: string;
   unique_selling_point: string;
   brand_voice_doc: string | null;
+  brand_voice_doc_summary?: string | null;
+  brand_voice_doc_summary_status?: string | null;
+  brand_voice_doc_filename?: string | null;
 };
 
 export type OverstockAiReviewInput = {
@@ -46,6 +50,7 @@ function parseJsonFromResponse(text: string): unknown {
 }
 
 function buildSystemPrompt(brand: OverstockAiReviewBrandContext): string {
+  const docGuidance = buildBrandVoiceDocGuidance(brand);
   return [
     "You are an inventory-marketing analyst for Tropical Battery, a Jamaica-based automotive battery, tyre, accessory, and solar distributor.",
     "Interpret products that a DETERMINISTIC scoring system has ALREADY selected for advertising opportunity ranking.",
@@ -64,6 +69,13 @@ function buildSystemPrompt(brand: OverstockAiReviewBrandContext): string {
     "",
     "Brand voice:",
     brand.brand_voice_doc ?? brand.unique_selling_point,
+    ...(docGuidance
+      ? [
+          "",
+          docGuidance,
+          "If the brand voice document guidance conflicts with the Brand tone above, the Brand tone takes precedence.",
+        ]
+      : []),
     "",
     "Return ONLY valid JSON with this exact shape:",
     "{",

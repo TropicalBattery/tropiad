@@ -1,17 +1,20 @@
 "use client";
 
-import { FileText, Loader2, Upload, X } from "lucide-react";
+import { CircleAlert, CircleCheck, FileText, Loader2, Upload, X } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
+  BRAND_VOICE_DOC_UNSUPPORTED_ANALYSIS_MESSAGE,
   brandAssetPublicUrl,
+  brandVoiceDocAnalysisKind,
   MAX_REFERENCE_IMAGES,
   REFERENCE_IMAGE_ACCEPT,
   REFERENCE_IMAGE_TYPES,
   validateBrandkitFile,
   VOICE_DOC_ACCEPT,
   VOICE_DOC_TYPES,
+  type BrandVoiceDocResponse,
   type BrandVoiceDocState,
   type ReferenceImage,
   type ReferenceImagesState,
@@ -45,24 +48,143 @@ function InlineError({ messages }: { messages: string[] }) {
   );
 }
 
+function toDocState(response: BrandVoiceDocResponse): BrandVoiceDocState {
+  return {
+    brand_voice_doc_path: response.brand_voice_doc_path,
+    brand_voice_doc_filename: response.brand_voice_doc_filename,
+    brand_voice_doc_summary: response.brand_voice_doc_summary,
+    brand_voice_doc_summary_status: response.brand_voice_doc_summary_status,
+    brand_voice_doc_summarized_at: response.brand_voice_doc_summarized_at,
+  };
+}
+
+function VoiceDocAnalysisStatus({
+  state,
+  analysing,
+  disabled,
+  summaryError,
+  onRetry,
+}: {
+  state: BrandVoiceDocState;
+  analysing: boolean;
+  disabled: boolean;
+  summaryError: string | null;
+  onRetry: () => void;
+}) {
+  const path = state.brand_voice_doc_path;
+  if (!path) {
+    return null;
+  }
+  const analysable =
+    brandVoiceDocAnalysisKind(state.brand_voice_doc_filename ?? path) !== null;
+  const status = state.brand_voice_doc_summary_status;
+
+  const retryButton = (label: string) => (
+    <button
+      type="button"
+      onClick={onRetry}
+      disabled={disabled}
+      className="font-medium text-violet-600 underline-offset-2 hover:underline disabled:opacity-50 dark:text-violet-400"
+    >
+      {label}
+    </button>
+  );
+
+  if (analysing) {
+    return (
+      <p className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400" role="status">
+        <Loader2 className="h-4 w-4 animate-spin text-violet-500" />
+        Analysing…
+      </p>
+    );
+  }
+
+  if (status === "ready") {
+    return (
+      <div className="space-y-2">
+        <p className="flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-400">
+          <CircleCheck className="h-4 w-4" />
+          Analysed — used as voice guidance in AI generation
+        </p>
+        {state.brand_voice_doc_summary ? (
+          <details className="rounded-lg border border-[#E5E7EB] px-3 py-2 text-sm dark:border-[#2a2a2a]">
+            <summary className="cursor-pointer text-[#374151] dark:text-slate-300">
+              View AI summary
+            </summary>
+            <p className="mt-2 whitespace-pre-wrap text-slate-600 dark:text-slate-400">
+              {state.brand_voice_doc_summary}
+            </p>
+          </details>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (!analysable) {
+    return (
+      <p className="flex items-start gap-2 text-sm text-amber-700 dark:text-amber-400">
+        <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+        {BRAND_VOICE_DOC_UNSUPPORTED_ANALYSIS_MESSAGE}
+      </p>
+    );
+  }
+
+  if (status === "failed") {
+    return (
+      <div className="space-y-1">
+        <p className="flex items-center gap-2 text-sm text-rose-600 dark:text-rose-400">
+          <CircleAlert className="h-4 w-4" />
+          Failed — {retryButton("retry")}
+        </p>
+        {summaryError ? (
+          <p className="text-xs text-slate-500">{summaryError}</p>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (status === "pending") {
+    return (
+      <p className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
+        <Loader2 className="h-4 w-4 text-violet-500" />
+        Analysing… (taking longer than expected? {retryButton("retry")})
+      </p>
+    );
+  }
+
+  return (
+    <p className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
+      <CircleAlert className="h-4 w-4" />
+      Not analysed yet — {retryButton("analyse now")}
+    </p>
+  );
+}
+
 export function BrandVoiceDocUpload({
   companySlug,
-  path,
-  filename,
+  state,
   onChange,
 }: {
   companySlug: string;
-  path: string | null;
-  filename: string | null;
+  state: BrandVoiceDocState;
   onChange: (state: BrandVoiceDocState) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState<"upload" | "remove" | null>(null);
+  const [busy, setBusy] = useState<"upload" | "remove" | "analyse" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
   const endpoint = `/api/dashboard/${companySlug}/settings/brand-voice-doc`;
+  const path = state.brand_voice_doc_path;
+  const filename = state.brand_voice_doc_filename;
+
+  function applyResponse(response: BrandVoiceDocResponse) {
+    setSummaryError(response.summary_error);
+    onChange(toDocState(response));
+  }
 
   async function upload(file: File) {
     setError(null);
+    setSummaryError(null);
     const validation = validateBrandkitFile(file, VOICE_DOC_TYPES, "Brand voice document");
     if (!validation.ok) {
       setError(validation.error);
@@ -74,8 +196,8 @@ export function BrandVoiceDocUpload({
       const formData = new FormData();
       formData.append("file", file);
       const response = await fetch(endpoint, { method: "POST", body: formData });
-      onChange(
-        await readPayload<BrandVoiceDocState>(response, "Failed to upload brand voice document.")
+      applyResponse(
+        await readPayload<BrandVoiceDocResponse>(response, "Failed to upload brand voice document.")
       );
     } catch (uploadError) {
       setError(
@@ -93,17 +215,38 @@ export function BrandVoiceDocUpload({
 
   async function remove() {
     setError(null);
+    setSummaryError(null);
     setBusy("remove");
     try {
       const response = await fetch(endpoint, { method: "DELETE" });
-      onChange(
-        await readPayload<BrandVoiceDocState>(response, "Failed to remove brand voice document.")
+      applyResponse(
+        await readPayload<BrandVoiceDocResponse>(response, "Failed to remove brand voice document.")
       );
     } catch (removeError) {
       setError(
         removeError instanceof Error
           ? removeError.message
           : "Failed to remove brand voice document."
+      );
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function analyse() {
+    setError(null);
+    setSummaryError(null);
+    setBusy("analyse");
+    try {
+      const response = await fetch(`${endpoint}/summarize`, { method: "POST" });
+      applyResponse(
+        await readPayload<BrandVoiceDocResponse>(response, "Failed to analyse brand voice document.")
+      );
+    } catch (analyseError) {
+      setError(
+        analyseError instanceof Error
+          ? analyseError.message
+          : "Failed to analyse brand voice document."
       );
     } finally {
       setBusy(null);
@@ -117,7 +260,8 @@ export function BrandVoiceDocUpload({
           Brand voice document file
         </p>
         <p className="mt-1 text-xs text-slate-500">
-          PDF, DOCX, or TXT up to 4 MB. Saved immediately.
+          PDF, DOCX, or TXT up to 4 MB. Saved immediately. PDF and TXT are analysed once on
+          upload and used as voice guidance in AI generation; DOCX is stored but not analysed.
         </p>
       </div>
       {path ? (
@@ -146,6 +290,13 @@ export function BrandVoiceDocUpload({
       ) : (
         <p className="text-sm italic text-slate-600">No document uploaded</p>
       )}
+      <VoiceDocAnalysisStatus
+        state={state}
+        analysing={busy === "upload" || busy === "analyse"}
+        disabled={busy !== null}
+        summaryError={summaryError}
+        onRetry={() => void analyse()}
+      />
       <input
         ref={inputRef}
         type="file"
@@ -168,7 +319,7 @@ export function BrandVoiceDocUpload({
         {busy === "upload" ? (
           <>
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            Uploading...
+            Uploading and analysing...
           </>
         ) : (
           <>

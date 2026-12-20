@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  brandVoiceDocAnalysisKind,
   buildBrandVoiceObjectPath,
   MAX_BRANDKIT_FILE_BYTES,
+  parseBrandVoiceDocSummaryStatus,
   parseReferenceImages,
   REFERENCE_IMAGE_TYPES,
   validateBrandkitFile,
@@ -62,5 +64,25 @@ describe("parseReferenceImages", () => {
     ).toEqual([{ path: "tropical-battery/brand-voice/a.png", filename: "a.png" }]);
     expect(parseReferenceImages(null)).toEqual([]);
     expect(parseReferenceImages({ path: "x", filename: "y" })).toEqual([]);
+  });
+});
+
+describe("brandVoiceDocAnalysisKind", () => {
+  it("analyses only PDF and TXT", () => {
+    expect(brandVoiceDocAnalysisKind("Voice.PDF")).toBe("pdf");
+    expect(brandVoiceDocAnalysisKind("voice.txt")).toBe("txt");
+    expect(brandVoiceDocAnalysisKind("voice.docx")).toBeNull();
+    expect(brandVoiceDocAnalysisKind("voice")).toBeNull();
+  });
+});
+
+describe("parseBrandVoiceDocSummaryStatus", () => {
+  it("accepts only known statuses", () => {
+    expect(parseBrandVoiceDocSummaryStatus("pending")).toBe("pending");
+    expect(parseBrandVoiceDocSummaryStatus("ready")).toBe("ready");
+    expect(parseBrandVoiceDocSummaryStatus("failed")).toBe("failed");
+    expect(parseBrandVoiceDocSummaryStatus("done")).toBeNull();
+    expect(parseBrandVoiceDocSummaryStatus(null)).toBeNull();
+    expect(parseBrandVoiceDocSummaryStatus(undefined)).toBeNull();
   });
 });

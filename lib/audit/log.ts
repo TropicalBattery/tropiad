@@ -12,6 +12,7 @@ export type AuditAction =
   | "content.deleted"
   | "brandkit.asset_uploaded"
   | "brandkit.asset_removed"
+  | "brandkit.voice_doc_summarized"
   | "overstock.recommendation_approved";
 
 export type AuditEntityType =
