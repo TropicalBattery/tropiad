@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { requireAppSession } from "@/lib/api/require-post-access";
+import { canFinalApprove, FINAL_APPROVER_REQUIRED_MESSAGE } from "@/lib/auth/roles";
 import { isPhase3WorkspaceUatVisible } from "@/lib/phase3-uat/controlled";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { PostInsert } from "@/lib/supabase/types";
@@ -101,6 +102,16 @@ export async function POST(request: NextRequest) {
 
     if (body.company_id && body.company_id !== access.companyId) {
       return apiError("Company is not authorised.", 403);
+    }
+
+    // Inserting a post that is already Gate 2 approved, scheduled, or published
+    // is equivalent to final approval (the scheduler treats it as authorized).
+    const presetsFinalApproval =
+      (body.gate2_status != null && body.gate2_status !== "pending") ||
+      body.scheduled_at != null ||
+      body.pipeline_stage === "published";
+    if (presetsFinalApproval && !canFinalApprove(access.sessionUser.role)) {
+      return apiError(FINAL_APPROVER_REQUIRED_MESSAGE, 403);
     }
 
     const supabase = createAdminClient();

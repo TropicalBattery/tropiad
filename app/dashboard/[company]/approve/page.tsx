@@ -1,6 +1,6 @@
 import { ClientLayout } from "@/components/layout/ClientLayout";
 import { ContentWorkspace } from "@/components/workspace/ContentWorkspace";
-import { hasPermission } from "@/lib/auth/permissions";
+import { canFinalApprove } from "@/lib/auth/roles";
 import { resolveWorkspaceCapabilities } from "@/lib/content/capabilities";
 import {
   getPostWeekStart,
@@ -239,7 +239,7 @@ export default async function ClientApprovePage({
         initialView={searchParams.view === "list" ? "list" : "grid"}
         initialSelectedPostId={searchParams.postId ?? null}
         demoMode={process.env.TROPIAD_DEMO_MODE === "true"}
-        canAuthorize={hasPermission(sessionUser, "publication.authorize")}
+        canAuthorize={canFinalApprove(sessionUser.role)}
         capabilities={capabilities}
         defaultPreferredWeek={defaultPreferredWeek}
         initialProductPhotosById={productPhotosById}

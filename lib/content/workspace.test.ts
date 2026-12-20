@@ -333,12 +333,19 @@ describe("getAvailableActions", () => {
     ).not.toContain("authorize_publication");
   });
 
-  it("offers approve creative and request changes for ready_for_review", () => {
-    expect(getAvailableActions(review, { canAuthorize: false })).toEqual([
+  it("offers approve creative only to final approvers for ready_for_review", () => {
+    expect(getAvailableActions(review, { canAuthorize: true })).toEqual([
       "approve_creative",
       "request_changes",
       "archive",
     ]);
+    expect(getAvailableActions(review, { canAuthorize: false })).toEqual([
+      "request_changes",
+      "archive",
+    ]);
+    expect(getNextActionLabel(review, { canAuthorize: false })).toBe(
+      "Awaiting final approval"
+    );
   });
 
   it("only offers authorize publication to approvers", () => {
@@ -390,8 +397,13 @@ describe("getAvailableActions", () => {
       gate2_status: "pending",
       pipeline_stage: "ready",
     });
-    expect(getAvailableActions(standalone, { canAuthorize: false })).toEqual([
+    expect(getAvailableActions(standalone, { canAuthorize: true })).toEqual([
       "approve_creative",
+      "request_changes",
+      "edit_creative",
+      "archive",
+    ]);
+    expect(getAvailableActions(standalone, { canAuthorize: false })).toEqual([
       "request_changes",
       "edit_creative",
       "archive",

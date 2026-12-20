@@ -302,6 +302,8 @@ export function ContentDetailDrawer({
   const canArchive = actions.includes("archive");
   const awaitingApprover =
     status.status === "approved" && !canAuthorize;
+  const awaitingFinalApproval =
+    status.status === "ready_for_review" && !canAuthorize;
 
   const dates: Array<[string, string | null]> = [
     ["Created", formatDateTime(post.created_at)],
@@ -864,6 +866,10 @@ export function ContentDetailDrawer({
               ) : awaitingApprover ? (
                 <p className="text-xs text-text-muted">
                   Creative approved. An approver must authorize publication.
+                </p>
+              ) : awaitingFinalApproval ? (
+                <p className="text-xs text-text-muted">
+                  Final approval requires the approver role. You can request changes.
                 </p>
               ) : null}
               <div className="flex flex-wrap gap-2">

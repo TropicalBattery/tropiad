@@ -5,6 +5,7 @@ import { isPublishAuthorized } from "@/lib/agents/publish-authorization";
 import { publishPost } from "@/lib/agents/scheduler";
 import { calculateScheduledAt } from "@/lib/agents/calculate-scheduled-at";
 import { writeAuditLog } from "@/lib/audit/log";
+import { canFinalApprove, FINAL_APPROVER_REQUIRED_MESSAGE } from "@/lib/auth/roles";
 
 /** Hobby ceiling is 60s (legacy Hobby default is ~10s without this). */
 export const maxDuration = 60;
@@ -32,6 +33,10 @@ export async function POST(request: Request, { params }: RouteContext) {
     const access = await requirePostMutationAccess(params.id);
     if (!access.ok) {
       return access.response;
+    }
+
+    if (!canFinalApprove(access.sessionUser.role)) {
+      return apiError(FINAL_APPROVER_REQUIRED_MESSAGE, 403);
     }
 
     let body: PublishBody = {};

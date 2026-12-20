@@ -3,6 +3,12 @@ import { z } from "zod";
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { requirePostMutationAccess } from "@/lib/api/require-post-access";
 import { writeAuditLog } from "@/lib/audit/log";
+import {
+  canFinalApprove,
+  canReview,
+  FINAL_APPROVER_REQUIRED_MESSAGE,
+  REVIEWER_REQUIRED_MESSAGE,
+} from "@/lib/auth/roles";
 
 type RouteContext = {
   params: {
@@ -45,6 +51,15 @@ export async function POST(request: Request, { params }: RouteContext) {
     }
 
     const { gate, reasons, freeText } = parsed.data;
+
+    const role = access.sessionUser.role;
+    if (gate === "gate1" && !canReview(role)) {
+      return apiError(REVIEWER_REQUIRED_MESSAGE, 403);
+    }
+    if (gate === "gate2" && !canFinalApprove(role)) {
+      return apiError(FINAL_APPROVER_REQUIRED_MESSAGE, 403);
+    }
+
     const { admin, post, companyId } = access;
     const now = new Date().toISOString();
 

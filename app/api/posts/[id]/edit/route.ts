@@ -4,6 +4,7 @@ import { isDemoMode, demoAutomationPausedMessage } from "@/lib/api/demo-mode";
 import { requirePostMutationAccess } from "@/lib/api/require-post-access";
 import { kickAdvanceRun } from "@/lib/agents/run-advancement";
 import { writeAuditLog } from "@/lib/audit/log";
+import { canReview, REVIEWER_REQUIRED_MESSAGE } from "@/lib/auth/roles";
 
 /** Hobby ceiling is 60s (legacy Hobby default is ~10s without this). */
 export const maxDuration = 300;
@@ -34,6 +35,11 @@ export async function POST(request: Request, { params }: RouteContext) {
 
     if (!body.content?.trim()) {
       return apiError("content is required.", 400);
+    }
+
+    // Gate 1 edit-and-approve and Gate 2 request-changes are both reviewer actions.
+    if (!canReview(access.sessionUser.role)) {
+      return apiError(REVIEWER_REQUIRED_MESSAGE, 403);
     }
 
     const { admin, post, companyId } = access;

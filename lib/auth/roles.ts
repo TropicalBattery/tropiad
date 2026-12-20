@@ -25,6 +25,24 @@ export function canAccessOperatorTools(
   return isAllowedAppRole(role);
 }
 
+/**
+ * Reviewer level: Gate 1 approve/reject/edit and Gate 2 request-changes.
+ * `marketing` is the reviewer role; `approver` inherits every reviewer right.
+ */
+export function canReview(role: string | null | undefined): boolean {
+  return role === "marketing" || role === "approver";
+}
+
+/** Final-approver level: Gate 2 approve/reject, authorize publication, publish. */
+export function canFinalApprove(role: string | null | undefined): boolean {
+  return role === "approver";
+}
+
+export const REVIEWER_REQUIRED_MESSAGE =
+  "This action requires the reviewer (marketing) or approver role.";
+export const FINAL_APPROVER_REQUIRED_MESSAGE =
+  "Final approval and publishing require the approver role.";
+
 export function getPinnedCompanyBinding(): {
   companyId: string;
   companySlug: string;

@@ -4,12 +4,15 @@ import type { SessionUser } from "@/lib/auth/user";
 /**
  * Permission matrix (single-tenant Tropical Battery).
  *
+ * marketing = Reviewer, approver = Final approver (see canReview / canFinalApprove
+ * in lib/auth/roles.ts, which the post routes enforce server-side).
+ *
  * | Capability                    | marketing | approver | notes |
  * |------------------------------|-----------|----------|-------|
  * | View Content Workspace       | yes       | yes      |       |
  * | Approve / edit / reject idea | yes       | yes      | Gate 1 |
- * | Approve creative             | yes       | yes      | Gate 2 creative only |
- * | Request creative changes     | yes       | yes      |       |
+ * | Request creative changes     | yes       | yes      | Gate 2 |
+ * | Approve / reject creative    | no        | yes      | Gate 2 final approval |
  * | Authorize publication        | no        | yes      | Explicit publish auth |
  * | Schedule / publish           | no        | yes      | Blocked in demo |
  * | Retry production             | yes       | yes      |       |
@@ -43,9 +46,7 @@ const MARKETING_PERMISSIONS = new Set<AppPermission>([
   "idea.approve",
   "idea.edit",
   "idea.reject",
-  "creative.approve",
   "creative.edit",
-  "creative.reject",
   "production.retry",
   "content.archive",
   "operator.tools",

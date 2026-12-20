@@ -60,7 +60,7 @@ type ContentWorkspaceProps = {
   initialView?: WorkspaceViewMode;
   initialSelectedPostId?: string | null;
   demoMode?: boolean;
-  /** Approver role: may authorize publication. */
+  /** Final approver (approver role): may approve creative (Gate 2) and authorize publication. */
   canAuthorize: boolean;
   /** Server-resolved capability flags — required for hydration-safe actions. */
   capabilities?: WorkspaceCapabilities;

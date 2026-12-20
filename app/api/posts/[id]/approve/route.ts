@@ -3,6 +3,12 @@ import { requirePostMutationAccess } from "@/lib/api/require-post-access";
 import { kickAdvanceRun } from "@/lib/agents/run-advancement";
 import { writeAuditLog } from "@/lib/audit/log";
 import {
+  canFinalApprove,
+  canReview,
+  FINAL_APPROVER_REQUIRED_MESSAGE,
+  REVIEWER_REQUIRED_MESSAGE,
+} from "@/lib/auth/roles";
+import {
   isDemoMode,
   demoAutomationPausedMessage,
   isPreviewDeployment,
@@ -41,6 +47,14 @@ export async function POST(request: Request, { params }: RouteContext) {
 
     if (body.gate !== 1 && body.gate !== 2) {
       return apiError("gate must be 1 or 2.", 400);
+    }
+
+    const role = access.sessionUser.role;
+    if (body.gate === 1 && !canReview(role)) {
+      return apiError(REVIEWER_REQUIRED_MESSAGE, 403);
+    }
+    if (body.gate === 2 && !canFinalApprove(role)) {
+      return apiError(FINAL_APPROVER_REQUIRED_MESSAGE, 403);
     }
 
     const { admin, post, companyId } = access;

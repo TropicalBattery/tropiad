@@ -14,6 +14,7 @@ import {
 import { apiError, apiSuccess } from "@/lib/api/response";
 import { requirePostMutationAccess } from "@/lib/api/require-post-access";
 import { writeAuditLog } from "@/lib/audit/log";
+import { canFinalApprove, FINAL_APPROVER_REQUIRED_MESSAGE } from "@/lib/auth/roles";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -85,6 +86,10 @@ export async function POST(request: Request, { params }: RouteContext) {
     );
     if (!access.ok) {
       return access.response;
+    }
+
+    if (!canFinalApprove(access.sessionUser.role)) {
+      return apiError(FINAL_APPROVER_REQUIRED_MESSAGE, 403);
     }
 
     const body = (await request.json().catch(() => ({}))) as Body;

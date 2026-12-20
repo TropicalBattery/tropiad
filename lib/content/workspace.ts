@@ -435,6 +435,7 @@ export function getPrimaryDate(
 export function getAvailableActions(
   post: Post,
   options: {
+    /** Final approver (canFinalApprove): Gate 2 approve + authorize publication. */
     canAuthorize: boolean;
     capabilities?: WorkspaceCapabilities;
   }
@@ -448,7 +449,10 @@ export function getAvailableActions(
   }
 
   if (status === "ready_for_review") {
-    actions.push("approve_creative", "request_changes");
+    if (options.canAuthorize) {
+      actions.push("approve_creative");
+    }
+    actions.push("request_changes");
   }
 
   if (status === "approved") {
@@ -537,7 +541,7 @@ export function getNextActionLabel(
     return "View progress";
   }
   if (status === "ready_for_review") {
-    return "Review content";
+    return options.canAuthorize ? "Review content" : "Awaiting final approval";
   }
   if (status === "scheduled") {
     return "Scheduled to publish";
